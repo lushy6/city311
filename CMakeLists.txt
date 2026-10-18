@@ -22,7 +22,21 @@ target_link_libraries(city311 INTERFACE city311_warnings)
 add_executable(csvcount src/csvcount.cpp)
 target_link_libraries(csvcount PRIVATE city311)
 
+add_executable(scan src/scan.cpp)
+target_link_libraries(scan PRIVATE city311)
+
 enable_testing()
 add_executable(test_csv tests/test_csv.cpp)
 target_link_libraries(test_csv PRIVATE city311)
 add_test(NAME csv COMMAND test_csv)
+
+find_package(Threads REQUIRED)
+target_link_libraries(city311 INTERFACE Threads::Threads)
+
+add_executable(test_parallel tests/test_parallel.cpp)
+target_link_libraries(test_parallel PRIVATE city311)
+add_test(NAME parallel COMMAND test_parallel)
+
+add_executable(test_analysis tests/test_analysis.cpp)
+target_link_libraries(test_analysis PRIVATE city311)
+add_test(NAME analysis COMMAND test_analysis)

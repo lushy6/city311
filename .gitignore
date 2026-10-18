@@ -5,3 +5,4 @@ build/
 *.part
 __pycache__/
 data/download.log
+bench/out/
