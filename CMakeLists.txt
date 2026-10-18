@@ -30,12 +30,22 @@ add_executable(test_csv tests/test_csv.cpp)
 target_link_libraries(test_csv PRIVATE city311)
 add_test(NAME csv COMMAND test_csv)
 
+add_executable(search311 src/search311.cpp)
+target_link_libraries(search311 PRIVATE city311)
+if(WIN32)
+  target_link_libraries(search311 PRIVATE psapi)
+endif()
+
 find_package(Threads REQUIRED)
 target_link_libraries(city311 INTERFACE Threads::Threads)
 
 add_executable(test_parallel tests/test_parallel.cpp)
 target_link_libraries(test_parallel PRIVATE city311)
 add_test(NAME parallel COMMAND test_parallel)
+
+add_executable(test_index tests/test_index.cpp)
+target_link_libraries(test_index PRIVATE city311)
+add_test(NAME index COMMAND test_index)
 
 add_executable(test_analysis tests/test_analysis.cpp)
 target_link_libraries(test_analysis PRIVATE city311)
