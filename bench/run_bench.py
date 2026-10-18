@@ -55,8 +55,12 @@ def main() -> int:
 
     # Reference report from the independent implementation.
     ref = OUT_DIR / "reference_pandas.tsv"
-    pandas_cmd = [sys.executable, str(ROOT / "bench" / "baseline_pandas.py"), "--out", str(ref), *files]
-    configs: list[tuple[str, list[str], Path]] = [("pandas (C engine)", pandas_cmd, ref)]
+    baseline = [sys.executable, str(ROOT / "bench" / "baseline_pandas.py")]
+    ref_c = OUT_DIR / "reference_pandas_c.tsv"
+    configs: list[tuple[str, list[str], Path]] = [
+        ("pandas + pyarrow CSV reader", [*baseline, "--engine", "pyarrow", "--out", str(ref), *files], ref),
+        ("pandas (C engine)", [*baseline, "--engine", "c", "--out", str(ref_c), *files], ref_c),
+    ]
     for t in args.threads:
         out = OUT_DIR / f"scan_t{t}.tsv"
         configs.append((f"scan, {t} thread{'s' if t != 1 else ''}",
@@ -67,16 +71,13 @@ def main() -> int:
         print(f"running {name} ...", flush=True)
         timed(cmd)  # warm-up
         times = [timed(cmd) for _ in range(args.repeats)]
-        if name.startswith("pandas"):
-            identical = True
-        else:
-            identical = out.read_bytes() == ref.read_bytes()
+        identical = out == ref or out.read_bytes() == ref.read_bytes()
         if not identical:
             print(f"FAIL: {name} output differs from the pandas report; refusing to report timings", file=sys.stderr)
             return 1
         results.append((name, min(times), statistics.median(times)))
 
-    base_min = results[0][1]
+    base_min = results[0][1]  # the strongest pandas variant is the reference for every speedup
     base_med = results[0][2]
     lines = [
         "# Benchmark results",

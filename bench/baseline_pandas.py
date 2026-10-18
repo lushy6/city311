@@ -1,7 +1,8 @@
 """pandas baseline for `scan`: the same report, produced independently.
 
 Written to be a fair baseline, not a straw man: only the needed columns are read, as strings,
-with pandas' C parser, and every aggregation is vectorised. The row-handling rules mirror
+with the fastest reader available (pyarrow's multithreaded CSV parser; --engine c selects
+pandas' classic C parser), and every aggregation is vectorised in pandas. The row-handling rules mirror
 include/city311/analysis.hpp so the two reports can be diffed exactly.
 
 usage: python bench/baseline_pandas.py [--out report.tsv] file.csv [file.csv ...]
@@ -28,13 +29,41 @@ def parse(series: pd.Series) -> pd.Series:
     return pd.to_datetime(series.str.slice(0, 19), format=TIMESTAMP_FORMAT, errors="coerce")
 
 
-def read(path: str) -> tuple[pd.DataFrame, int]:
-    """Returns (well-formed rows, count of bad-width rows)."""
-    # The C engine drops/rejects wrong-width lines; counting them separately keeps parity with
-    # the C++ rule. Real 311 months have none, so on_bad_lines='skip' only matters for tests.
-    frame = pd.read_csv(path, usecols=COLUMNS, dtype=str, keep_default_na=False,
-                        engine="c", on_bad_lines="skip")
-    return frame, 0
+def read(path: str, engine: str) -> tuple[pd.DataFrame, int]:
+    """Returns (well-formed rows, count of wrong-width rows).
+
+    engine="pyarrow" (default) uses the pyarrow.csv reader directly, multithreaded, with every
+    needed column forced to a raw string. (pandas' own pyarrow engine is not used: it lets pyarrow
+    infer timestamps and then re-prints them as '2025-10-31 09:28:03', losing the original text.)
+    Wrong-width rows go to a callback, which is how they are counted exactly like the C++ rule.
+    engine="c" is pandas' classic parser; it silently pads short rows with blanks, so it cannot
+    count them and is only comparable on files without wrong-width rows (all real 311 months).
+    """
+    if engine == "c":
+        return pd.read_csv(path, usecols=COLUMNS, dtype=str, keep_default_na=False, engine="c"), 0
+
+    import pyarrow as pa
+    import pyarrow.csv as pacsv
+
+    bad = 0
+
+    def reject(_row) -> str:
+        nonlocal bad
+        bad += 1
+        return "skip"
+
+    table = pacsv.read_csv(
+        path,
+        read_options=pacsv.ReadOptions(use_threads=True),
+        # newlines_in_values: quoted fields may contain line breaks; the C++ reader handles them too.
+        parse_options=pacsv.ParseOptions(newlines_in_values=True, invalid_row_handler=reject),
+        convert_options=pacsv.ConvertOptions(
+            include_columns=COLUMNS,
+            column_types={c: pa.string() for c in COLUMNS},
+            strings_can_be_null=False,  # an empty field stays "", never null
+        ),
+    )
+    return table.to_pandas(), bad
 
 
 def report(frame: pd.DataFrame, bad_rows: int) -> str:
@@ -70,13 +99,14 @@ def report(frame: pd.DataFrame, bad_rows: int) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out")
+    parser.add_argument("--engine", choices=["pyarrow", "c"], default="pyarrow")
     parser.add_argument("files", nargs="+")
     args = parser.parse_args()
 
     start = time.perf_counter()
     frames, bad = [], 0
     for path in args.files:
-        frame, b = read(path)
+        frame, b = read(path, args.engine)
         frames.append(frame)
         bad += b
     frame = pd.concat(frames, ignore_index=True)

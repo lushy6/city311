@@ -31,9 +31,9 @@ jobs:
       - name: scan matches the independent pandas implementation (fixture)
         if: runner.os == 'Linux'
         run: |
-          python -m pip install pandas
+          python -m pip install -r bench/requirements.txt
           for t in 1 2 4 8; do ./build/scan --threads $t --out scan_$t.tsv tests/fixtures/sample_311.csv; done
-          python bench/baseline_pandas.py --out pandas.tsv tests/fixtures/sample_311.csv
+          python bench/baseline_pandas.py --engine pyarrow --out pandas.tsv tests/fixtures/sample_311.csv
           for t in 1 2 4 8; do diff scan_$t.tsv pandas.tsv && echo "threads=$t identical"; done
 
   api:
