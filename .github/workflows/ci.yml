@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cpp:
+    name: C++ (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+      - name: Unit and stress tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Linux'
+        with:
+          python-version: "3.12"
+      - name: scan matches the independent pandas implementation (fixture)
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install pandas
+          for t in 1 2 4 8; do ./build/scan --threads $t --out scan_$t.tsv tests/fixtures/sample_311.csv; done
+          python bench/baseline_pandas.py --out pandas.tsv tests/fixtures/sample_311.csv
+          for t in 1 2 4 8; do diff scan_$t.tsv pandas.tsv && echo "threads=$t identical"; done
+
+  api:
+    name: API (SQLite and PostgreSQL)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: city311
+          POSTGRES_PASSWORD: ci_only_password
+          POSTGRES_DB: city311_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U city311" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+      - run: python -m pip install -r api/requirements.txt
+      - name: Tests on SQLite
+        working-directory: api
+        run: python -m pytest -q
+      - name: Tests on PostgreSQL
+        working-directory: api
+        env:
+          TEST_DATABASE_URL: postgresql://city311:ci_only_password@localhost:5432/city311_test
+        run: python -m pytest -q
+
+  compose:
+    name: Docker Compose pipeline smoke test
+    runs-on: ubuntu-latest
+    needs: [cpp, api]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run scan -> loader -> API on the fixture
+        env:
+          DATA_DIR: ./tests/fixtures
+        run: |
+          docker compose up -d --build api
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8000/api/summary > summary.json; then break; fi
+            sleep 2
+          done
+          cat summary.json
+          test "$(jq .rows summary.json)" = "12"
+          test "$(jq .bad_rows summary.json)" = "1"
+          test "$(curl -sf http://localhost:8000/api/boroughs | jq '.[0].borough')" = '"BROOKLYN"'
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  publish:
+    name: Publish images to GitHub Container Registry
+    runs-on: ubuntu-latest
+    needs: [compose]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: scan
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/city311-scan:latest
+            ghcr.io/${{ github.repository_owner }}/city311-scan:${{ github.sha }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./api
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/city311-api:latest
+            ghcr.io/${{ github.repository_owner }}/city311-api:${{ github.sha }}

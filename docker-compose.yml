@@ -1,0 +1,58 @@
+# One command runs the whole pipeline:   docker compose up --build
+#   db      PostgreSQL
+#   scan    C++ tool: aggregates the CSVs in $DATA_DIR (default ./data/raw) into a TSV report
+#   loader  loads that report into PostgreSQL (replace-all, one transaction)
+#   api     FastAPI on http://localhost:8000  (try /api/summary and /docs)
+#
+# POSTGRES_PASSWORD defaults to a development-only value; the database port is not published.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: city311
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-city311_dev}
+      POSTGRES_DB: city311
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U city311 -d city311"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  scan:
+    build:
+      context: .
+      target: scan
+    entrypoint: ["sh", "-c", "scan --out /out/report.tsv /data/*.csv"]
+    volumes:
+      - ${DATA_DIR:-./data/raw}:/data:ro
+      - report:/out
+    user: root  # the named volume is created root-owned; this one-shot job only writes the report
+
+  loader:
+    build: ./api
+    command: ["python", "-m", "app.loader", "/out/report.tsv"]
+    environment:
+      DATABASE_URL: postgresql://city311:${POSTGRES_PASSWORD:-city311_dev}@db:5432/city311
+    volumes:
+      - report:/out:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      scan:
+        condition: service_completed_successfully
+
+  api:
+    build: ./api
+    environment:
+      DATABASE_URL: postgresql://city311:${POSTGRES_PASSWORD:-city311_dev}@db:5432/city311
+    ports:
+      - "8000:8000"
+    depends_on:
+      loader:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  report:
