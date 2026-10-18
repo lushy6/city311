@@ -1,0 +1,6 @@
+data/raw/
+data/*.sqlite
+build/
+.venv/
+*.part
+__pycache__/
