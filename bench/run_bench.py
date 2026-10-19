@@ -15,6 +15,7 @@ usage: python bench/run_bench.py --files data/raw/*.csv --repeats 5 --out bench/
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import statistics
@@ -60,6 +61,8 @@ def main() -> int:
     configs: list[tuple[str, list[str], Path]] = [
         ("pandas + pyarrow CSV reader", [*baseline, "--engine", "pyarrow", "--out", str(ref), *files], ref),
         ("pandas (C engine)", [*baseline, "--engine", "c", "--out", str(ref_c), *files], ref_c),
+        ("DuckDB", [sys.executable, str(ROOT / "bench" / "baseline_duckdb.py"),
+                    "--out", str(OUT_DIR / "reference_duckdb.tsv"), *files], OUT_DIR / "reference_duckdb.tsv"),
     ]
     for t in args.threads:
         out = OUT_DIR / f"scan_t{t}.tsv"
@@ -77,23 +80,33 @@ def main() -> int:
             return 1
         results.append((name, min(times), statistics.median(times)))
 
-    base_min = results[0][1]  # the strongest pandas variant is the reference for every speedup
-    base_med = results[0][2]
+    base_min, base_med = results[0][1], results[0][2]  # pandas + pyarrow reader
+    duck = next(r for r in results if r[0] == "DuckDB")
+    try:
+        compiler = subprocess.run(["g++", "--version"], capture_output=True, text=True).stdout.splitlines()[0]
+    except (OSError, IndexError):
+        compiler = "unknown"
+    versions = {m: __import__(m).__version__ for m in ("pandas", "pyarrow", "duckdb")}
     lines = [
         "# Benchmark results",
         "",
         f"- Files: {len(files)} monthly NYC 311 CSVs, {size_mib:,.0f} MiB total",
         f"- Machine: {platform.processor() or platform.machine()}, {os.cpu_count()} logical CPUs, {platform.platform()}",
         f"- Repeats: {args.repeats} timed runs after 1 warm-up; warm OS file cache",
-        f"- pandas {__import__('pandas').__version__}, Python {platform.python_version()}",
-        "- Every row below produced a report byte-identical to the pandas report.",
+        f"- Python {platform.python_version()}, pandas {versions['pandas']}, pyarrow {versions['pyarrow']}, "
+        f"DuckDB {versions['duckdb']}",
+        f"- C++: {compiler}, CMake Release (-O3)",
+        "- Every row below produced a report byte-identical to the pandas + pyarrow report.",
+        "- `scan` computes only these fixed aggregations; pandas and DuckDB are general-purpose engines.",
         "",
-        "| Implementation | Min (s) | Median (s) | Speedup vs pandas (min) | Speedup vs pandas (median) |",
-        "|---|---:|---:|---:|---:|",
+        "| Implementation | Min (s) | Median (s) | vs pandas+pyarrow (min) | vs pandas+pyarrow (median) | vs DuckDB (min) |",
+        "|---|---:|---:|---:|---:|---:|",
     ]
     for name, lo, med in results:
-        lines.append(f"| {name} | {lo:.3f} | {med:.3f} | {base_min / lo:.1f}x | {base_med / med:.1f}x |")
+        lines.append(f"| {name} | {lo:.3f} | {med:.3f} | {base_min / lo:.1f}x | {base_med / med:.1f}x | {duck[1] / lo:.1f}x |")
     text = "\n".join(lines) + "\n"
+    raw = {name: {"min": lo, "median": med} for name, lo, med in results}
+    Path(args.out).with_suffix(".json").write_text(json.dumps(raw, indent=2), encoding="utf-8")
     Path(args.out).write_text(text, encoding="utf-8")
     print(text)
     return 0

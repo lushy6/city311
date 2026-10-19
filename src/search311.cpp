@@ -185,7 +185,7 @@ struct Quality {
   size_t queries = 0;
 };
 
-Quality evaluate(const Corpus& c, const std::vector<EvalQuery>& queries, size_t k, Scoring scoring) {
+Quality evaluate(const Corpus& c, const std::vector<EvalQuery>& queries, size_t k, Scoring scoring, bool verbose = false) {
   Quality total;
   for (const EvalQuery& q : queries) {
     // Ideal ranking: the k best grades over the whole corpus.
@@ -207,6 +207,11 @@ Quality evaluate(const Corpus& c, const std::vector<EvalQuery>& queries, size_t 
     total.ndcg += dcg(got) / dcg(ideal);
     total.precision += static_cast<double>(fully) / static_cast<double>(k);
     ++total.queries;
+    if (verbose) {
+      const size_t perfect = static_cast<size_t>(std::count(all.begin(), all.end(), q.facets()));
+      std::cerr << std::fixed << std::setprecision(3) << "  ndcg " << dcg(got) / dcg(ideal) << "  fully " << fully << "/"
+                << k << "  (corpus has " << perfect << " fully-matching docs)  " << q.text << "\n";
+    }
   }
   if (total.queries > 0) {
     total.ndcg /= static_cast<double>(total.queries);
@@ -256,11 +261,13 @@ int main(int argc, char** argv) {
   std::string queries_path;
   size_t k = 10, repeat = 20;
   unsigned threads = 1;
+  bool verbose = false;
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--k" && i + 1 < argc) k = std::strtoull(argv[++i], nullptr, 10);
     else if (a == "--query" && i + 1 < argc) texts.push_back(argv[++i]);
     else if (a == "--queries" && i + 1 < argc) queries_path = argv[++i];
+    else if (a == "--per-query") verbose = true;
     else if (a == "--repeat" && i + 1 < argc) repeat = std::strtoull(argv[++i], nullptr, 10);
     else if (a == "--threads" && i + 1 < argc) threads = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
     else files.push_back(a);
@@ -290,7 +297,7 @@ int main(int argc, char** argv) {
     } else if (command == "eval") {
       if (queries_path.empty()) throw std::runtime_error("eval needs --queries file");
       const std::vector<EvalQuery> queries = load_queries(queries_path);
-      const Quality bm25 = evaluate(corpus, queries, k, Scoring::Bm25);
+      const Quality bm25 = evaluate(corpus, queries, k, Scoring::Bm25, verbose);
       const Quality tf = evaluate(corpus, queries, k, Scoring::TermFrequency);
       std::cout << std::fixed << std::setprecision(4);
       std::cout << "queries scored: " << bm25.queries << " of " << queries.size() << "\n";
