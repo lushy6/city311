@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -49,13 +50,16 @@ int main(int argc, char** argv) {
 
   try {
     const auto start = Clock::now();
-    city311::Aggregates total;
+    // Map every file first, then scan all of them with one shared thread pool.
+    std::vector<std::unique_ptr<city311::MappedFile>> mapped;
+    std::vector<std::string_view> views;
     uint64_t bytes = 0;
     for (const std::string& path : files) {
-      const city311::MappedFile file(path);
-      bytes += file.size();
-      total.merge(city311::scan_buffer(file.view(), threads));
+      mapped.push_back(std::make_unique<city311::MappedFile>(path));
+      views.push_back(mapped.back()->view());
+      bytes += mapped.back()->size();
     }
+    city311::Aggregates total = city311::scan_buffers(views, threads);
     const double total_s = seconds_since(start);
 
     std::ofstream file_out;

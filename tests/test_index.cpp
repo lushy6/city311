@@ -123,9 +123,82 @@ void bm25_prefers_rarer_terms() {
   CHECK(hits[0].score > hits[1].score);
 }
 
+using Tokens = std::vector<std::string>;
+
+city311::FieldTokens fields_of(Tokens type, Tokens detail, Tokens place, Tokens area) {
+  return {std::move(type), std::move(detail), std::move(place), std::move(area)};
+}
+
+city311::Bm25fParams params(double w0, double b0) {
+  city311::Bm25fParams p;  // k1 = 1.2
+  p.weight = {w0, 1.0, 1.0, 1.0};
+  p.b = {b0, 0.75, 0.75, 0.75};
+  return p;
+}
+
+void bm25f_matches_hand_computation() {
+  // Reference values computed independently (Python) from the BM25F formula, w = {2,1,1,1}, b0 = 0.
+  city311::InvertedIndex idx;
+  idx.add_document(fields_of({"noise", "street", "sidewalk"}, {}, {"west", "108", "street"}, {}));
+  idx.add_document(fields_of({"noise"}, {}, {"west", "108", "street"}, {}));
+  idx.add_document(fields_of({"rat"}, {}, {"broadway"}, {}));
+  idx.set_bm25f(params(2.0, 0.0));
+
+  const auto both = idx.search("noise sidewalk", 10, city311::Scoring::Bm25F);
+  CHECK(both.size() == 2);
+  CHECK(both[0].doc == 0 && near(both[0].score, 0.906771));
+  CHECK(both[1].doc == 1 && near(both[1].score, 0.293752));
+
+  const auto one = idx.search("noise", 10, city311::Scoring::Bm25F);
+  CHECK(one.size() == 2);
+  CHECK(near(one[0].score, 0.293752) && near(one[1].score, 0.293752));
+  CHECK(one[0].doc == 0 && one[1].doc == 1);  // exact tie: lower doc id first
+}
+
+// The real failure mode on 311 data: a query for complaint "Noise - Street/Sidewalk" at "West 108 Street".
+// Plain BM25 prefers a decoy with complaint type "Noise" (short, so length normalisation favours it) over
+// the true match; BM25F, which scores the complaint-type field on its own with no length penalty, does not.
+void bm25f_fixes_the_decoy_failure() {
+  const Tokens long_detail = {"loud", "music", "party", "residential", "building", "entrance"};
+  city311::InvertedIndex idx;
+  idx.add_document(fields_of({"noise", "street", "sidewalk"}, long_detail, {"west", "108", "street"}, {"manhattan", "nypd"}));  // 0: true match
+  idx.add_document(fields_of({"noise"}, {"construction"}, {"west", "108", "street"}, {"manhattan", "nypd"}));                  // 1: decoy
+  for (int i = 0; i < 10; ++i) {
+    idx.add_document(fields_of({"noise", "street", "sidewalk"}, long_detail, {"avenue", std::to_string(i)}, {"queens", "nypd"}));
+  }
+  for (int i = 0; i < 6; ++i) {
+    idx.add_document(fields_of({"noise"}, {"construction"}, {"avenue", std::to_string(i)}, {"bronx", "nypd"}));
+  }
+  for (int i = 0; i < 6; ++i) {
+    idx.add_document(fields_of({"heat", "hot", "water"}, {"entire", "building"}, {"east", std::to_string(50 + i), "street"}, {"manhattan", "hpd"}));
+  }
+  const std::string query = "noise street sidewalk west 108 manhattan";
+
+  const auto plain = idx.search(query, 2, city311::Scoring::Bm25);
+  CHECK(plain.size() == 2 && plain[0].doc == 1);  // the decoy wins under plain BM25 (7.2325 vs 6.2689)
+
+  idx.set_bm25f(params(2.0, 0.0));
+  const auto fielded = idx.search(query, 2, city311::Scoring::Bm25F);
+  CHECK(fielded.size() == 2 && fielded[0].doc == 0);  // the true match wins under BM25F (3.2494 vs 2.6753)
+}
+
+void bm25f_is_finite_with_empty_fields_and_saturated_counts() {
+  city311::InvertedIndex idx;
+  idx.add_document(fields_of({"zebra"}, {}, {}, {}));                      // three empty fields everywhere else
+  idx.add_document(fields_of(Tokens(300, "zebra"), {}, {}, {}));           // 300 repeats saturate the 8-bit counter
+  idx.set_bm25f(params(3.0, 0.0));
+  const auto hits = idx.search("zebra", 5, city311::Scoring::Bm25F);
+  CHECK(hits.size() == 2);
+  for (const auto& h : hits) CHECK(std::isfinite(h.score) && h.score > 0.0f);
+  CHECK(hits[0].doc == 1);  // more occurrences still scores higher
+}
+
 }  // namespace
 
 int main() {
+  bm25f_matches_hand_computation();
+  bm25f_fixes_the_decoy_failure();
+  bm25f_is_finite_with_empty_fields_and_saturated_counts();
   tokenizer_rules();
   index_statistics();
   bm25_matches_hand_computation();

@@ -8,7 +8,8 @@ What this measures, honestly: whether ranking puts requests that match more of t
 facets first. The facets come from the same fields that are indexed, so this is a faceted-agreement
 test (a regression and sanity check at scale), NOT a human-judged relevance study.
 
-usage: python eval/make_queries.py data/raw/2025-10.csv > eval/queries.tsv
+usage: python eval/make_queries.py data/raw/2025-10.csv [seed] > eval/queries.tsv
+Training set: seed 311 on 2025-10 (used to tune BM25F). Held-out set: seed 312 on 2026-03, never used to tune.
 """
 
 from __future__ import annotations
@@ -18,12 +19,12 @@ import sys
 
 import pandas as pd
 
-SEED = 311
+SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 311
 PER_KIND = 12
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         print(__doc__, file=sys.stderr)
         return 2
     df = pd.read_csv(sys.argv[1], usecols=["complaint_type", "street_name", "borough"], dtype=str,

@@ -1,6 +1,7 @@
 // The parallel scanner must produce exactly the sequential result, even when chunk boundaries
 // land inside quoted fields, between \r and \n, or on a record start. The input is random but
 // seeded, and chunks are made tiny so boundaries hit every awkward spot.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -69,6 +70,70 @@ std::string make_csv(unsigned seed, size_t rows, const std::string& eol) {
   return csv;
 }
 
+// Same kind of data, but the five columns are written in a seeded random order, so a header-per-file
+// bug (reusing one file's column positions for another) cannot go unnoticed.
+std::string make_csv_permuted(unsigned seed, size_t rows, const std::string& eol) {
+  std::mt19937 rng(seed * 7919u + 13u);
+  std::vector<size_t> order = {0, 1, 2, 3, 4};
+  std::shuffle(order.begin(), order.end(), rng);
+  const std::vector<std::string> names = {"created_date", "closed_date", "agency", "complaint_type", "borough"};
+  const std::vector<std::string> agencies = {"NYPD", "HPD", "", "DEP"};
+  const std::vector<std::string> complaints = {"Noise", "multi\nline", "comma, inside", "say \"hi\"", "plain"};
+  const std::vector<std::string> boroughs = {"BRONX", "QUEENS", "", "BROOKLYN"};
+  auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
+
+  std::string csv;
+  for (size_t i = 0; i < order.size(); ++i) csv += (i ? "," : "") + names[order[i]];
+  csv += eol;
+  for (size_t r = 0; r < rows; ++r) {
+    char created[32], closed[32];
+    std::snprintf(created, sizeof created, "2025-%02zu-%02zuT%02zu:00:00", 1 + pick(12), 1 + pick(28), pick(24));
+    std::snprintf(closed, sizeof closed, "2025-%02zu-%02zuT%02zu:30:00", 1 + pick(12), 1 + pick(28), pick(24));
+    const std::vector<std::string> cells = {created, closed, quote(agencies[pick(agencies.size())]),
+                                            quote(complaints[pick(complaints.size())]), boroughs[pick(boroughs.size())]};
+    for (size_t i = 0; i < order.size(); ++i) csv += (i ? "," : "") + cells[order[i]];
+    csv += eol;
+  }
+  return csv;
+}
+
+std::string report_of_files(const std::vector<std::string>& files, unsigned threads, size_t chunks_per_thread) {
+  std::vector<std::string_view> views(files.begin(), files.end());
+  city311::Aggregates a = city311::scan_buffers(views, threads, chunks_per_thread);
+  std::ostringstream out;
+  city311::write_report(a, out);
+  return out.str();
+}
+
+void shared_pool_over_many_files_matches_per_file_results() {
+  for (unsigned seed = 1; seed <= 30; ++seed) {
+    const std::string eol = seed % 2 ? "\n" : "\r\n";
+    std::vector<std::string> files = {
+        make_csv(seed, 30 + seed * 5, eol),
+        make_csv_permuted(seed, 10 + seed * 11, eol),  // different column order
+        make_csv_permuted(seed + 100, 3, eol),         // tiny file next to big ones
+        std::string("created_date,closed_date,agency,complaint_type,borough") + eol,  // header only
+        "",                                                                           // empty file
+        make_csv(seed + 200, 60, eol),
+    };
+    // Reference: each file scanned on its own, sequentially, then merged.
+    city311::Aggregates merged;
+    for (const std::string& f : files) merged.merge(city311::scan_buffer(f, 1));
+    std::ostringstream ref;
+    city311::write_report(merged, ref);
+
+    CHECK(report_of_files(files, 1, 4) == ref.str());
+    for (unsigned threads : {2u, 3u, 8u}) {
+      for (size_t per_thread : {1u, 4u, 32u}) {
+        if (report_of_files(files, threads, per_thread) != ref.str()) {
+          std::cerr << "multi-file mismatch: seed " << seed << " threads " << threads << " chunks/thread " << per_thread << "\n";
+          ++failures;
+        }
+      }
+    }
+  }
+}
+
 void parallel_matches_sequential() {
   for (const std::string eol : {"\n", "\r\n"}) {
     for (unsigned seed = 1; seed <= 40; ++seed) {
@@ -120,6 +185,7 @@ void one_giant_quoted_record_spanning_many_chunks() {
 
 int main() {
   parallel_matches_sequential();
+  shared_pool_over_many_files_matches_per_file_results();
   sequential_row_count_is_right();
   tiny_and_degenerate_inputs();
   one_giant_quoted_record_spanning_many_chunks();

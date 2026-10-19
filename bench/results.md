@@ -10,12 +10,12 @@
 
 | Implementation | Min (s) | Median (s) | vs pandas+pyarrow (min) | vs pandas+pyarrow (median) | vs DuckDB (min) |
 |---|---:|---:|---:|---:|---:|
-| pandas + pyarrow CSV reader | 17.804 | 18.233 | 1.0x | 1.0x | 0.3x |
-| pandas (C engine) | 18.047 | 18.111 | 1.0x | 1.0x | 0.3x |
-| DuckDB | 5.359 | 5.367 | 3.3x | 3.4x | 1.0x |
-| scan, 1 thread | 2.404 | 2.421 | 7.4x | 7.5x | 2.2x |
-| scan, 2 threads | 1.738 | 1.752 | 10.2x | 10.4x | 3.1x |
-| scan, 4 threads | 1.125 | 1.133 | 15.8x | 16.1x | 4.8x |
-| scan, 8 threads | 0.805 | 0.826 | 22.1x | 22.1x | 6.7x |
-| scan, 16 threads | 0.698 | 0.699 | 25.5x | 26.1x | 7.7x |
-| scan, 24 threads | 0.646 | 0.653 | 27.6x | 27.9x | 8.3x |
+| pandas + pyarrow CSV reader | 17.245 | 17.702 | 1.0x | 1.0x | 0.3x |
+| pandas (C engine) | 28.241 | 29.431 | 0.6x | 0.6x | 0.2x |
+| DuckDB | 5.534 | 5.540 | 3.1x | 3.2x | 1.0x |
+| scan, 1 thread | 2.422 | 2.445 | 7.1x | 7.2x | 2.3x |
+| scan, 2 threads | 1.739 | 1.751 | 9.9x | 10.1x | 3.2x |
+| scan, 4 threads | 1.094 | 1.110 | 15.8x | 16.0x | 5.1x |
+| scan, 8 threads | 0.778 | 0.787 | 22.2x | 22.5x | 7.1x |
+| scan, 16 threads | 0.619 | 0.627 | 27.9x | 28.2x | 8.9x |
+| scan, 24 threads | 0.567 | 0.569 | 30.4x | 31.1x | 9.8x |

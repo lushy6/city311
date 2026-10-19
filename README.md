@@ -16,7 +16,7 @@ PostgreSQL/FastAPI/Docker pipeline that serves the results. It runs on a year of
 | Part | What it does | Where |
 |---|---|---|
 | `scan` | Aggregates the CSVs: requests by borough, agency, complaint type and month, plus median time-to-close. Memory-mapped input, multithreaded, quote-aware chunking. | `src/scan.cpp`, `include/city311/` |
-| `search311` | BM25 search over requests ("illegal parking flatbush avenue"), with an evaluation command that compares BM25 against raw term frequency and measures latency. | `src/search311.cpp` |
+| `search311` | BM25 and field-aware BM25F search over requests ("illegal parking flatbush avenue"), with commands to evaluate against raw term frequency, tune BM25F parameters, and measure latency. | `src/search311.cpp` |
 | Pipeline | `scan` writes a TSV report, a loader puts it into PostgreSQL in one transaction, and a FastAPI service serves it. One command: `docker compose up --build`. | `api/`, `docker-compose.yml` |
 | Benchmarks | The same report produced independently by pandas (with pyarrow's CSV reader) and DuckDB; timings are only accepted if the output is byte-identical. | `bench/` |
 
@@ -30,11 +30,15 @@ newline might be inside quotes. `scan` solves it without a sequential pass over 
 2. A running XOR of those parities gives the quote state at the start of each chunk.
 3. From that known state, each chunk start walks forward to the first newline outside quotes, which
    is the next true record boundary.
-4. Chunks are scanned by a thread pool, each building its own aggregates, merged at the end.
+4. Chunks are scanned by a thread pool, each building its own aggregates, merged at the end. With several
+   files, every file's chunks go into the same two pools, so threads never idle at a file boundary, and each
+   file keeps its own header (columns may be in a different order per file).
 
 `tests/test_parallel.cpp` checks the parallel result against the sequential one on 1,280 seeded
 configurations (LF and CRLF, tiny chunks, newlines and quotes inside fields, a record spanning many
-chunks). Deliberately breaking the quote logic makes those tests fail immediately.
+chunks) plus 270 multi-file configurations (files with different column orders, empty and header-only
+files). Deliberately breaking the quote logic, or reusing one file's columns for another, makes those tests
+fail immediately.
 
 ## Build and run
 
@@ -47,7 +51,8 @@ ctest --test-dir build --output-on-failure
 
 ./build/scan --threads 8 --out report.tsv data/raw/*.csv
 ./build/search311 query --k 5 --query "rat sighting restaurant bronx" data/raw/2025-10.csv
-./build/search311 eval --queries eval/queries.tsv data/raw/2025-10.csv
+./build/search311 eval --queries eval/queries_heldout.tsv data/raw/*.csv   # BM25 vs BM25F vs term frequency
+./build/search311 tune --queries eval/queries.tsv data/raw/*.csv           # grid-search BM25F parameters
 ```
 
 On Windows with MinGW, select the compiler explicitly: `-DCMAKE_CXX_COMPILER=g++`.
@@ -75,7 +80,7 @@ curl "localhost:8000/api/complaint-types?limit=5&q=noise"
 
 | Suite | Count | What it covers |
 |---|---:|---|
-| C++ unit tests (`ctest`) | 4 suites | CSV edge cases; timestamp validation; medians and merging; BM25 against independently hand-computed scores; parallel vs sequential on 1,280 seeded configurations |
+| C++ unit tests (`ctest`) | 4 suites | CSV edge cases; timestamp validation; medians and merging; BM25 and BM25F against independently hand-computed scores, plus a reproduction of the BM25 decoy failure; parallel vs sequential on 1,280 single-file and 270 multi-file seeded configurations |
 | API tests (`pytest`) | 18 | Report parsing, idempotent and atomic loading, every endpoint, input validation, LIKE-wildcard escaping |
 
 GitHub Actions runs the C++ build and tests on **Ubuntu and Windows**, checks `scan` against the
@@ -88,62 +93,73 @@ PostgreSQL**, smoke-tests the full Docker Compose pipeline, and publishes both i
 
 All implementations produced a byte-identical report. Times are wall-clock for the whole process,
 best and median of 5 runs after a warm-up, warm file cache, on a 24-thread Intel desktop
-(Windows 11, g++ -O3). Full details are in [`bench/results.md`](bench/results.md).
+(Windows 11, g++ -O3). Full details: [`bench/results.md`](bench/results.md).
 
-| Implementation | Best (s) | Median (s) | vs fastest pandas time seen (14.0 s) | vs DuckDB (5.36 s) |
+| Implementation | Best (s) | Median (s) | vs fastest pandas time seen (14.0 s) | vs fastest DuckDB time seen (5.36 s) |
 |---|---:|---:|---:|---:|
-| pandas + pyarrow CSV reader | 17.8 | 18.2 | n/a | 0.3x |
-| pandas (C engine) | 18.0 | 18.1 | n/a | 0.3x |
-| DuckDB | 5.36 | 5.37 | 2.6x | 1.0x |
-| `scan`, 1 thread | 2.40 | 2.42 | 5.8x | 2.2x |
-| `scan`, 4 threads | 1.13 | 1.13 | 12.4x | 4.8x |
-| `scan`, 8 threads | 0.81 | 0.83 | 17.4x | 6.7x |
-| `scan`, 24 threads | 0.65 | 0.65 | 21.7x | 8.3x |
+| pandas + pyarrow CSV reader | 17.2 | 17.7 | n/a | 0.3x |
+| pandas (C engine) | 28.2 | 29.4 | n/a | 0.2x |
+| DuckDB | 5.53 | 5.54 | 2.5x | 1.0x |
+| `scan`, 1 thread | 2.42 | 2.45 | 5.8x | 2.2x |
+| `scan`, 4 threads | 1.09 | 1.11 | 12.8x | 4.9x |
+| `scan`, 8 threads | 0.78 | 0.79 | 18.0x | 6.9x |
+| `scan`, 24 threads | 0.57 | 0.57 | 24.7x | 9.5x |
 
 How to read this honestly:
 
-- **pandas timings are noisy here.** An earlier identical run (kept in
-  [`bench/results_first_run.md`](bench/results_first_run.md)) measured pandas + pyarrow at 14.0 s and the C
-  engine at 28.5 s; this run measured 17.8 s and 18.0 s. pandas builds multi-gigabyte in-memory string
-  tables, so its time moves with memory pressure. `scan`'s times agreed between the two runs within 1-5%
-  (single-threaded 2.415 s and 2.404 s; 24 threads 0.644 s and 0.646 s; 16 threads 0.664 s and 0.698 s). The "vs pandas" column uses the fastest pandas time
-  observed (14.0 s), which is the most conservative comparison.
+- **pandas timings are noisy here, `scan`'s are not.** Across three full runs, pandas + pyarrow took 14.0, 17.8
+  and 17.2 s and the pandas C engine 28.5, 18.0 and 28.2 s (pandas builds multi-gigabyte in-memory string
+  tables, so its time moves with memory pressure); DuckDB took 5.46, 5.36 and 5.53 s. `scan` repeated within
+  1-5% at every thread count. The "vs" columns use the fastest pandas and DuckDB times seen in any run, the most
+  conservative comparison. Earlier runs are kept in [`bench/results_first_run.md`](bench/results_first_run.md)
+  and [`bench/results_before_shared_pool.md`](bench/results_before_shared_pool.md).
+- **One thread pool for all 12 files helped by about 12% at 24 threads** (0.646 s with a separate pool per file,
+  0.567 s shared; both timed the same way from outside the process). The gain is smaller at fewer threads (8
+  threads: 0.805 s to 0.778 s). Inside the process the scan itself takes about 0.33 s of the 0.57 s; the rest is
+  process start-up, building the report and teardown, which I have not broken down further.
+- **Scaling flattens after about 8 threads** (0.78 s at 8, 0.57 s at 24). 24 logical CPUs are fewer physical
+  cores, and memory bandwidth is the likely limit; I have not profiled it.
 - **`scan` is a specialised tool.** It computes five fixed aggregations; pandas and DuckDB are general
   engines that could answer any question about this data. The comparison shows what specialisation and
-  memory-mapped, multithreaded parsing buy for a known workload, not that it replaces them.
-- **Scaling flattens after about 8 threads** (0.81 s at 8, 0.65 s at 24). Files are processed one after
-  another, each with its own chunking and merge step, and the 24 logical CPUs are fewer physical cores.
-  Pooling all files' chunks together is the obvious next step.
-- DuckDB was used with default settings plus `all_varchar` and `ignore_errors`; it was not tuned further.
+  memory-mapped, multithreaded parsing buy for a known workload, not that it replaces them. DuckDB was used
+  with default settings plus `all_varchar` and `ignore_errors`; it was not tuned further.
 
-### `search311`: BM25 search
+### `search311`: BM25 and BM25F search
 
-| Measure | 1 month (336,612 docs) | Full year (3,963,896 docs) |
-|---|---:|---:|
-| Index build | 0.38 s | 5.0 s |
-| Peak memory | 279 MiB | 778 MiB |
-| Index size | 5,268 terms, 3.3 M postings | 7,610 terms, 38.8 M postings |
-| nDCG@10, BM25 | 0.987 | 0.923 |
-| nDCG@10, raw term frequency | 0.920 | 0.912 |
-| Fully-relevant precision@10, BM25 | 0.983 | 0.878 |
-| Fully-relevant precision@10, term frequency | 0.825 | 0.811 |
-| Latency p50 / p95, 1 thread | 1.0 / 2.6 ms | 15.2 / 37.8 ms |
-| Throughput, 1 thread / 8 threads | 824 / 5,544 queries/s | 55 / 246 queries/s |
+Quality on the full-year index (3,963,896 documents, 7,610 terms, 38.8 M postings; built in about 5 s,
+about 810 MiB peak). Two query sets of 36 queries each: **training** queries (used once, to tune BM25F) and
+**held-out** queries from a different month and random seed (never used for tuning).
+
+| Scorer | nDCG@10, training | nDCG@10, held-out | Fully-relevant precision@10, training | Fully-relevant precision@10, held-out |
+|---|---:|---:|---:|---:|
+| raw term frequency | 0.912 | 0.904 | 0.811 | 0.769 |
+| BM25 | 0.923 | 0.921 | 0.878 | 0.811 |
+| **BM25F** (tuned) | **0.990** | **0.973** | **0.975** | **0.925** |
+
+Speed on the training queries, 1 thread: BM25 median 16.4 ms (51 queries/s), BM25F median 23.1 ms (39 queries/s).
+With 8 threads, throughput is 244 queries/s for BM25 and 216 for BM25F.
 
 What this says:
 
-- BM25 beats raw term frequency at both sizes, but **its lead shrinks at full scale**, and absolute quality
-  drops.
-- **The failures cluster, so they are probably not noise.** `search311 eval --per-query` shows 7 of the 36
-  queries are imperfect: 6 of them are "Noise - ..." complaints and 5 add a numbered street, for example
-  "Noise - Street/Sidewalk West 108 Street Manhattan". The likely cause (not proven) is that the index is
-  field-blind bag-of-words: the word "street" appears both in the complaint type "Noise - Street/Sidewalk" and
-  in street names, and a record matching the rare token "108" can outrank one with the right complaint type.
-  Field-aware scoring (BM25F) or phrase/proximity boosts are the likely fix; neither is implemented.
-- **Latency is 15x worse at 12x the data, and 8 threads give only 4.5x throughput** with a higher per-query
-  latency, which points to memory bandwidth. Queries touching common terms (an "illegal parking" posting list
-  has about 611,000 entries) score every posting; skipping work with block-max WAND is future work.
-- Quality numbers come from a faceted-agreement test (see limitations below), not human judgement.
+- **Plain BM25 had a specific weakness, and BM25F fixes most of it.** On a single month (336,612 documents)
+  BM25 reached nDCG 0.987, so the problem appears with scale. Inspecting the worst query ("Noise - Street/Sidewalk
+  West 108 Street Manhattan") showed the top results were all complaint type plain "Noise": short records that
+  BM25's length normalisation favours over the longer true matches, while the missing word "sidewalk" is common
+  and costs little. `tests/test_index.cpp` reproduces this on a small corpus (BM25 prefers the decoy, BM25F the
+  true match). BM25F scores each field separately and lets short structured fields skip length normalisation.
+- **How it was tuned, and how far to trust it.** A grid of 486 parameter settings was scored on the training
+  queries; five settings tied for best (nDCG 0.9903), and the simplest was kept: no length normalisation for the
+  complaint-type and street fields, detail field weighted half. A tie at the top suggests a plateau, not a
+  sharply overfit optimum. On the held-out queries the gain persists: **+5.1 points nDCG and +11.4 points precision
+  over BM25**. The training score is optimistic by construction; the held-out score is the one to quote.
+- **The held-out set is still synthetic and shares the index.** Both query sets are generated from the same
+  indexed fields, and tuning and testing use the same index (different queries only). See limitations.
+- **Cost.** BM25F is about 40% slower per query than BM25 at this size (23.1 vs 16.4 ms median).
+- **Throughput scales poorly across threads** (4.8x on 8 threads, with higher per-query latency), which points to
+  memory bandwidth. Queries touching common terms (an "illegal parking" posting list has about 611,000 entries)
+  score every posting; skipping work with block-max WAND is future work.
+- **A regression found and fixed along the way.** Moving to per-field lengths raised plain-BM25 median latency
+  from 15 to 26 ms because of cache misses over 4 M documents; keeping a compact total-length array restored 16 ms.
 
 ### What the data showed
 
@@ -163,12 +179,14 @@ and hot-water complaints the ordering reverses. The write-up also lists what the
 - **Chunking assumption.** A stray `"` in the middle of an unquoted field would desynchronise chunk
   boundaries (the reader treats it as text, the quote counter as a toggle). 311 exports do not contain
   these; `--threads 1` is the exact sequential path.
-- **Search evaluation is a faceted-agreement test, not human-judged relevance.** Queries are generated
-  from real data with the structured fields a result should match (complaint type, street, borough),
+- **Search evaluation is a faceted-agreement test, not human-judged relevance.** Training and held-out
+  queries are generated from real data with the structured fields a result should match (complaint type, street, borough),
   and results are graded by how many facets they satisfy. Because those facets come from fields that
   are also indexed, this verifies ranking behaviour and catches regressions at scale; it does not show
   that BM25 returns what a person would call relevant. Free-text resolution notes are not indexed:
-  they are mostly boilerplate (555 distinct values in 336,612 rows).
+  they are mostly boilerplate (555 distinct values in 336,612 rows). BM25F's field weights were tuned on
+  these same kinds of synthetic queries, so the held-out gain shows generalisation across queries, not
+  that real users would see the same improvement.
 - **Warm-cache timings on one machine.** Benchmarks read from the OS file cache, not cold from disk,
   and were run on a single 24-thread Windows desktop. Treat the ratios as indicative of this machine.
 - **Aggregates only in Postgres.** The database stores the computed aggregates, not the 4 million rows;
