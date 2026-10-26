@@ -197,7 +197,9 @@ def permutation_importance(model: Boosted, X: pd.DataFrame, y: np.ndarray) -> di
 def provenance() -> dict:
     try:
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-        dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.strip())
+        # Only the code that produces the numbers matters; outputs and unrelated work in progress do not.
+        dirty = bool(subprocess.run(["git", "status", "--porcelain", "--", "model/*.py"],
+                                    capture_output=True, text=True).stdout.strip())
     except OSError:
         commit, dirty = "unknown", True
     h = hashlib.sha256()
