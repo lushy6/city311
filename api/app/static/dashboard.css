@@ -1,0 +1,149 @@
+:root {
+  color-scheme: light;
+  --surface-0: #f4f4f2;
+  --surface-1: #fcfcfb;
+  --border: #dddcd7;
+  --grid: #e9e8e4;
+  --text-primary: #0b0b0b;
+  --text-secondary: #52514e;
+  --text-muted: #6b6a66;
+  --series-1: #2a78d6;
+  --series-1-hover: #1c5cab;
+  --focus: #1c5cab;
+  --link: #1c5cab;
+  --good: #0ca30c;
+  --critical: #d03b3b;
+  --warning: #fab219;
+  --radius: 8px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface-0: #121211;
+    --surface-1: #1a1a19;
+    --border: #383835;
+    --grid: #2a2a28;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted: #a3a29a;
+    --series-1: #3987e5;
+    --series-1-hover: #86b6ef;
+    --focus: #86b6ef;
+    --link: #86b6ef;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #121211;
+  --surface-1: #1a1a19;
+  --border: #383835;
+  --grid: #2a2a28;
+  --text-primary: #f0efec;
+  --text-secondary: #c3c2b7;
+  --text-muted: #a3a29a;
+  --series-1: #3987e5;
+  --series-1-hover: #86b6ef;
+  --focus: #86b6ef;
+  --link: #86b6ef;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--surface-0);
+  color: var(--text-primary);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+a { color: var(--link); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+.skip { position: absolute; left: -9999px; }
+.skip:focus { left: 16px; top: 8px; background: var(--surface-1); padding: 8px 12px; z-index: 10; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.top { padding: 32px 0 16px; }
+h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.01em; }
+.lede { margin: 0; color: var(--text-secondary); }
+h2 { font-size: 16px; margin: 0; }
+.sub { margin: 2px 0 0; color: var(--text-secondary); font-size: 13px; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; margin: 16px 0; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+.tile .label { color: var(--text-secondary); font-size: 13px; }
+.tile .value { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin: 16px 0; min-width: 0; }
+.grid .card { margin: 0; }
+.grid { margin: 16px 0; }
+.card-head { margin-bottom: 12px; }
+
+svg.chart { display: block; width: 100%; height: auto; overflow: visible; }
+.chart .gridline { stroke: var(--grid); stroke-width: 1; }
+.chart .axis { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .bar { fill: var(--series-1); }
+.chart .bar.on { fill: var(--series-1-hover); }
+.chart .line { fill: none; stroke: var(--series-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .dot { fill: var(--series-1); stroke: var(--surface-1); stroke-width: 2; }
+.chart .label { fill: var(--text-primary); font-size: 12px; }
+.chart .value { fill: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chart .hit { fill: transparent; }
+.chart .cross { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+
+.tip {
+  position: fixed; pointer-events: none; z-index: 20;
+  background: var(--surface-1); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px;
+  font-size: 13px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.12); font-variant-numeric: tabular-nums;
+}
+.tip strong { display: block; }
+
+details.table-view { margin-top: 8px; }
+details.table-view summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; min-height: 44px; display: flex; align-items: center; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--grid); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.table-scroll { overflow-x: auto; }
+
+.search label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+.search-row { display: flex; gap: 8px; }
+.search input {
+  flex: 1; min-width: 0; min-height: 44px; padding: 8px 12px; font: inherit;
+  color: var(--text-primary); background: var(--surface-0); border: 1px solid var(--border); border-radius: 6px;
+}
+button {
+  min-height: 44px; padding: 8px 16px; font: inherit; cursor: pointer;
+  color: var(--text-primary); background: var(--surface-0); border: 1px solid var(--border); border-radius: 6px;
+}
+button:hover { border-color: var(--text-muted); }
+
+.state-msg { color: var(--text-secondary); margin: 8px 0; }
+[data-state="error"] .state-msg { color: var(--text-primary); }
+
+.status { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.status svg { flex: none; }
+.status.ok svg { color: var(--good); }
+.status.failed svg { color: var(--critical); }
+.status.running svg { color: var(--warning); }
+.run-meta { color: var(--text-secondary); font-size: 13px; margin: 4px 0 0; }
+.checks { margin: 8px 0 0; padding-left: 20px; font-size: 13px; }
+
+.foot { color: var(--text-muted); font-size: 13px; padding-bottom: 32px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .chart .bar { transition: fill 120ms ease-out; }
+}
+@media (forced-colors: active) {
+  .chart .bar, .chart .dot { fill: CanvasText; }
+  .chart .line { stroke: CanvasText; }
+}
+
+/* Reserve each section's final height so loading -> chart does not shift the page (CLS). */
+#summary { min-height: 88px; }
+@media (max-width: 760px) { #summary { min-height: 192px; } }
+#pipeline { min-height: 64px; }
+#daily, #share, #month { min-height: 272px; }
+#borough { min-height: 192px; }
+#complaints { min-height: 472px; }

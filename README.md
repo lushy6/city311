@@ -19,6 +19,9 @@ PostgreSQL/FastAPI/Docker pipeline that serves the results. It runs on a year of
 | `search311` | BM25 and field-aware BM25F search over requests ("illegal parking flatbush avenue"), with commands to evaluate against raw term frequency, tune BM25F parameters, and measure latency. | `src/search311.cpp` |
 | Pipeline | `scan` writes a TSV report, a loader puts it into PostgreSQL in one transaction, and a FastAPI service serves it. One command: `docker compose up --build`. | `api/`, `docker-compose.yml` |
 | Benchmarks | The same report produced independently by pandas (with pyarrow's CSV reader) and DuckDB; timings are only accepted if the output is byte-identical. | `bench/` |
+| Model | Predicts whether a request closes within 24 h from what is known when it is filed. Time split, three baselines, day-level bootstrap, calibration and per-agency results. | `model/`, [`docs/MODEL.md`](docs/MODEL.md) |
+| Nightly pipeline | Re-pulls the last 28 days from NYC Open Data, runs schema-drift and data-quality checks, loads PostgreSQL only if every error-level check passes, logs each run, and opens a GitHub issue on failure. | `api/app/pipeline.py`, `.github/workflows/nightly.yml` |
+| Dashboard | Accessible single page at `/`: summary tiles, pipeline health, daily and monthly charts with table views, complaint-type search. | `api/app/static/` |
 
 ## The interesting problem: splitting a CSV across threads
 
@@ -81,7 +84,8 @@ curl "localhost:8000/api/complaint-types?limit=5&q=noise"
 | Suite | Count | What it covers |
 |---|---:|---|
 | C++ unit tests (`ctest`) | 4 suites | CSV edge cases; timestamp validation; medians and merging; BM25 and BM25F against independently hand-computed scores, plus a reproduction of the BM25 decoy failure; parallel vs sequential on 1,280 single-file and 270 multi-file seeded configurations |
-| API tests (`pytest`) | 18 | Report parsing, idempotent and atomic loading, every endpoint, input validation, LIKE-wildcard escaping |
+| API and pipeline tests (`pytest`) | 28 | Report parsing, idempotent and atomic loading, every endpoint, input validation, LIKE-wildcard escaping; pipeline aggregation, schema drift, row and volume checks, idempotent re-runs, all-or-nothing windows, crash logging |
+| Model tests (`pytest`) | 6 | No post-close field can become a feature; label edges (exactly 24 h, still open, closed before created); rare/unseen categories; lookup shrinkage; day bootstrap |
 
 GitHub Actions runs the C++ build and tests on **Ubuntu and Windows**, checks `scan` against the
 pandas baseline on a fixture containing deliberately awkward rows, runs the API tests on **SQLite and
@@ -168,6 +172,15 @@ much faster in Queens (4.8 h) than Manhattan (12.4 h), but most of that gap is c
 Queens' requests are NYPD parking complaints that close in about an hour, versus 9% in Manhattan; for heat
 and hot-water complaints the ordering reverses. The write-up also lists what the data cannot show.
 
+### Will a request close within a day? (trained model)
+
+[`docs/MODEL.md`](docs/MODEL.md): trained on Oct 2025–Jul 2026, tested once on Aug–Sep 2026 (651,990
+requests). Gradient boosting reaches log loss 0.206 and AUC 0.970 against 0.213 / 0.966 for a historical-rate
+lookup by agency, complaint type and descriptor. The gain is real (95% interval over test days
+[−0.0087, −0.0048]) but small, about 3%, and the lookup is slightly *more* accurate at a 0.5 cut-off. What
+the complaint is explains nearly everything; borough adds nothing once the complaint is known. The model
+helps for sanitation, transportation, parks and buildings complaints and is worse than the lookup for DEP.
+
 ## Design decisions and limitations
 
 - **Output parity is the correctness check.** `scan`, the pandas baseline and the DuckDB baseline are
@@ -189,6 +202,17 @@ and hot-water complaints the ordering reverses. The write-up also lists what the
   that real users would see the same improvement.
 - **Warm-cache timings on one machine.** Benchmarks read from the OS file cache, not cold from disk,
   and were run on a single 24-thread Windows desktop. Treat the ratios as indicative of this machine.
+- **Nightly pipeline re-pulls a window instead of appending.** A request's close time is filled in days or
+  weeks after it is filed, so each run re-fetches the last 28 days and replaces them in one transaction;
+  re-running is idempotent. Error-level checks (missing columns, duplicate keys, rows outside the day,
+  more than 1% closed before created, an empty day) block the whole window; warnings (new columns,
+  unknown boroughs, volume outside 0.5x–2x of the trailing 28-day median) are logged and loaded. A live
+  12-day backfill on 2026-10-26 loaded 131,796 rows with every check passing. In GitHub Actions the
+  database is a throwaway service container, so the scheduled job proves the source still matches the
+  contract and alerts on failure; it does not keep a long-lived database (that needs a hosted Postgres).
+- **Dashboard accessibility, measured:** Lighthouse accessibility 100 on mobile (light) and desktop (dark),
+  layout shift reserved per section, every chart has an `aria-label` summary and a table view, status uses
+  an icon plus a word rather than colour alone, and all data reaches the page through `textContent`.
 - **Aggregates only in Postgres.** The database stores the computed aggregates, not the 4 million rows;
   the search index lives in memory inside `search311`.
 
@@ -202,6 +226,7 @@ api/               FastAPI service, loader, pytest suite, Dockerfile
 bench/             pandas and DuckDB baselines, benchmark harness, results.md
 eval/              evaluation query generator and the generated queries
 analysis/          findings.py (the complaint-mix check) ; docs/FINDINGS.md has the write-up
+model/             closed-within-24h model: features, prepare, train, tests ; docs/MODEL.md has the write-up
 scripts/           data download
 ```
 

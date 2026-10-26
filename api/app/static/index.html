@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>city311 dashboard</title>
+<meta name="description" content="NYC 311 service requests: volume, time to close, and nightly pipeline health.">
+<link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <h1>city311</h1>
+    <p class="lede">NYC 311 service requests, aggregated by a C++ scanner and refreshed by a nightly pipeline.
+      <a href="/docs">API docs</a></p>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <section aria-labelledby="h-summary">
+    <h2 id="h-summary" class="visually-hidden">Summary</h2>
+    <div class="tiles" data-state="loading" id="summary">
+      <p class="state-msg" role="status">Loading summary…</p>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="h-pipeline">
+    <div class="card-head">
+      <h2 id="h-pipeline">Nightly pipeline</h2>
+      <p class="sub">Latest run of the fetch → validate → load job.</p>
+    </div>
+    <div id="pipeline" data-state="loading"><p class="state-msg" role="status">Loading pipeline status…</p></div>
+  </section>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="h-daily">
+      <div class="card-head">
+        <h2 id="h-daily">Requests per day</h2>
+        <p class="sub">Last 28 days loaded by the pipeline.</p>
+      </div>
+      <div id="daily" data-state="loading"><p class="state-msg" role="status">Loading…</p></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-share">
+      <div class="card-head">
+        <h2 id="h-share">Share closed within 24 hours</h2>
+        <p class="sub">Same days. Recent days keep rising as late closures arrive.</p>
+      </div>
+      <div id="share" data-state="loading"><p class="state-msg" role="status">Loading…</p></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-borough">
+      <div class="card-head">
+        <h2 id="h-borough">Median hours to close, by borough</h2>
+        <p class="sub">All complaint types. Gaps are mostly complaint mix, not borough.</p>
+      </div>
+      <div id="borough" data-state="loading"><p class="state-msg" role="status">Loading…</p></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-month">
+      <div class="card-head">
+        <h2 id="h-month">Requests per month</h2>
+        <p class="sub">From the full-year scan.</p>
+      </div>
+      <div id="month" data-state="loading"><p class="state-msg" role="status">Loading…</p></div>
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="h-complaints">
+    <div class="card-head">
+      <h2 id="h-complaints">Complaint types</h2>
+      <p class="sub">Most frequent types. Search matches any part of the name.</p>
+    </div>
+    <form class="search" id="complaint-form" role="search">
+      <label for="complaint-q">Filter complaint types</label>
+      <div class="search-row">
+        <input id="complaint-q" name="q" type="search" maxlength="100" autocomplete="off"
+               placeholder="e.g. noise, heat, parking" aria-describedby="complaint-count">
+        <button type="button" id="complaint-clear">Clear</button>
+      </div>
+      <p id="complaint-count" class="sub" role="status" aria-live="polite"></p>
+    </form>
+    <div id="complaints" data-state="loading"><p class="state-msg" role="status">Loading…</p></div>
+  </section>
+</main>
+
+<footer class="wrap foot">
+  <p>Data: NYC Open Data, 311 Service Requests (erm2-nwe9). Built with C++20, FastAPI and PostgreSQL.</p>
+</footer>
+<div id="tip" class="tip" role="presentation" hidden></div>
+<script src="/static/dashboard.js" defer></script>
+</body>
+</html>
