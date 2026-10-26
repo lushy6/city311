@@ -84,7 +84,7 @@ curl "localhost:8000/api/complaint-types?limit=5&q=noise"
 | Suite | Count | What it covers |
 |---|---:|---|
 | C++ unit tests (`ctest`) | 4 suites | CSV edge cases; timestamp validation; medians and merging; BM25 and BM25F against independently hand-computed scores, plus a reproduction of the BM25 decoy failure; parallel vs sequential on 1,280 single-file and 270 multi-file seeded configurations |
-| API and pipeline tests (`pytest`) | 28 | Report parsing, idempotent and atomic loading, every endpoint, input validation, LIKE-wildcard escaping; pipeline aggregation, schema drift, row and volume checks, idempotent re-runs, all-or-nothing windows, crash logging |
+| API and pipeline tests (`pytest`) | 33 | Report parsing, idempotent and atomic loading, every endpoint, input validation, LIKE-wildcard escaping; pipeline aggregation, schema drift, row and volume checks, idempotent re-runs, all-or-nothing windows, failures before, during and after fetching marked as failed |
 | Model tests (`pytest`) | 6 | No post-close field can become a feature; label edges (exactly 24 h, still open, closed before created); rare/unseen categories; lookup shrinkage; day bootstrap |
 
 GitHub Actions runs the C++ build and tests on **Ubuntu and Windows**, checks `scan` against the
@@ -175,11 +175,13 @@ and hot-water complaints the ordering reverses. The write-up also lists what the
 ### Will a request close within a day? (trained model)
 
 [`docs/MODEL.md`](docs/MODEL.md): trained on Oct 2025–Jul 2026, tested once on Aug–Sep 2026 (651,990
-requests). Gradient boosting reaches log loss 0.206 and AUC 0.970 against 0.213 / 0.966 for a historical-rate
+requests). Gradient boosting reaches log loss 0.208 and AUC 0.970 against 0.214 / 0.966 for a historical-rate
 lookup by agency, complaint type and descriptor. The gain is real (95% interval over test days
-[−0.0087, −0.0048]) but small, about 3%, and the lookup is slightly *more* accurate at a 0.5 cut-off. What
-the complaint is explains nearly everything; borough adds nothing once the complaint is known. The model
-helps for sanitation, transportation, parks and buildings complaints and is worse than the lookup for DEP.
+[−0.0074, −0.0030]) but small, about 2.4%, and the lookup is *more* accurate at a 0.5 cut-off. What the
+complaint is explains nearly everything; location and time, each shuffled as a group, add a small amount.
+The model helps for sanitation, transportation, parks and buildings complaints and is worse than the
+lookup for DEP. An independent review caught an over-claim in the first write-up (single-feature
+importance cannot show that borough is irrelevant); the grouped measurement replaced it.
 
 ## Design decisions and limitations
 
