@@ -30,6 +30,9 @@ TABLE = Path("data/model_table.parquet")
 OUT_DIR = Path("model")
 SEED = 311
 VAL_START, TEST_START = pd.Timestamp("2026-07-01"), pd.Timestamp("2026-08-01")
+# A request created on the last day before a window has its 24 h label only once that window has started,
+# so training stops one day early: every label used for fitting is known before the first scored request.
+LABEL_GAP = pd.Timedelta(days=1)
 MAX_CATS = 250  # HistGradientBoosting needs < 255 categories per feature; the rest share one "other" code
 MIN_COUNT = 50
 LR_SAMPLE = 1_000_000
@@ -180,15 +183,28 @@ def calibration_table(y, p, bins: int = 10) -> list[dict]:
     return rows
 
 
-def permutation_importance(model: Boosted, X: pd.DataFrame, y: np.ndarray) -> dict[str, float]:
-    """Increase in test log loss when one feature's column is shuffled (bigger = model relies on it more)."""
+GROUPS = {
+    # Redundant features hide each other when shuffled one at a time (borough is implied by ZIP, board and
+    # coordinates), so each group is also shuffled together, with one shared row permutation.
+    "location (borough, zip, board, lat/lon, location/address type)":
+        ["borough", "incident_zip", "community_board", "latitude", "longitude", "location_type", "address_type"],
+    "time (hour, weekday, weekend, midnight stamp)": ["hour", "dayofweek", "is_weekend", "midnight_stamp"],
+    "what the complaint is (agency, type, descriptor)": ["agency", "complaint_type", "descriptor"],
+}
+
+
+def permutation_importance(model: Boosted, X: pd.DataFrame, y: np.ndarray,
+                           groups: dict[str, list[str]] | None = None) -> dict[str, float]:
+    """Increase in test log loss when a feature (or a group, rows shuffled jointly) is permuted."""
     rng = np.random.default_rng(SEED)
     base = log_loss(y, np.clip(model.predict(X), EPS, 1 - EPS))
     out = {}
-    for c in FEATURES:
+    for name, cols in (groups or {c: [c] for c in FEATURES}).items():
         Xp = X.copy()
-        Xp[c] = rng.permutation(Xp[c].to_numpy())
-        out[c] = float(log_loss(y, np.clip(model.predict(Xp), EPS, 1 - EPS)) - base)
+        order = rng.permutation(len(Xp))
+        for c in cols:
+            Xp[c] = Xp[c].to_numpy()[order]
+        out[name] = float(log_loss(y, np.clip(model.predict(Xp), EPS, 1 - EPS)) - base)
     return dict(sorted(out.items(), key=lambda kv: -kv[1]))
 
 
@@ -228,9 +244,9 @@ def fit_any(model, frame, X, y):
 def main() -> None:
     t0 = time.perf_counter()
     df = pd.read_parquet(TABLE)
-    train = df[df.created < VAL_START]
+    train = df[df.created < VAL_START - LABEL_GAP]
     val = df[(df.created >= VAL_START) & (df.created < TEST_START)]
-    full = df[df.created < TEST_START]
+    full = df[df.created < TEST_START - LABEL_GAP]
     test = df[df.created >= TEST_START]
     print(f"train {len(train):,}  val {len(val):,}  test {len(test):,}")
 
@@ -294,11 +310,12 @@ def main() -> None:
 
     sample = np.random.default_rng(SEED).choice(len(test), size=min(200_000, len(test)), replace=False)
     importance = permutation_importance(boosted, Xte.iloc[sample], yte[sample])
+    group_importance = permutation_importance(boosted, Xte.iloc[sample], yte[sample], GROUPS)
 
     out = {
         "provenance": provenance(),
-        "split": {"train": "2025-10-01..2026-06-30", "validation": "2026-07", "test": "2026-08-01..2026-09-30",
-                  "final_fit": "2025-10-01..2026-07-31", "n_train_final": len(full), "n_test": len(test),
+        "split": {"train": "2025-10-01..2026-06-29", "validation": "2026-07", "test": "2026-08-01..2026-09-30",
+                  "final_fit": "2025-10-01..2026-07-30", "n_train_final": len(full), "n_test": len(test),
                   "test_positive_rate": float(yte.mean())},
         "tuning": tuning,
         "test": results,
@@ -307,6 +324,7 @@ def main() -> None:
         "calibration": {name: calibration_table(yte, preds[name]) for name in (lookup_name, boosted.name)},
         "per_agency": slices,
         "permutation_importance": importance,
+        "group_permutation_importance": group_importance,
         "runtime_s": time.perf_counter() - t0,
     }
     (OUT_DIR / "results.json").write_text(json.dumps(out, indent=2))
