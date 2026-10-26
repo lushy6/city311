@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, TypeAlias
 
+from pathlib import Path
+
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from sqlalchemy import func, select
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, inspect, select
 from sqlalchemy.engine import Engine
 
 from app import db
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def get_engine(request: Request) -> Engine:
@@ -26,6 +33,11 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     app = FastAPI(title="city311 API", version="0.1.0",
                   description="Aggregates of NYC 311 service requests computed by the C++ scan tool.")
     app.state.engine = engine
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def dashboard() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
 
     @app.get("/api/health")
     def health(engine: Eng) -> dict:
@@ -78,6 +90,39 @@ def create_app(engine: Engine | None = None) -> FastAPI:
         q = select(db.month_counts).order_by(db.month_counts.c.month)
         with engine.connect() as conn:
             return [dict(r) for r in conn.execute(q).mappings()]
+
+    @app.get("/api/daily")
+    def daily(
+        engine: Eng,
+        days: Annotated[int, Query(ge=1, le=366, description="most recent N loaded days")] = 28,
+    ) -> list[dict]:
+        """Requests per day and share closed within 24 h, from the nightly pipeline."""
+        c = db.daily_counts.c
+        recent = select(c.day).distinct().order_by(c.day.desc()).limit(days).subquery()
+        q = (select(c.day, func.sum(c.requests).label("requests"), func.sum(c.closed_24h).label("closed_24h"))
+             .where(c.day.in_(select(recent.c.day))).group_by(c.day).order_by(c.day))
+        with engine.connect() as conn:
+            if not inspect(conn).has_table("daily_counts"):  # pipeline has never run
+                return []
+            return [{"day": r.day, "requests": int(r.requests), "closed_24h": int(r.closed_24h),
+                     "share_closed_24h": round(int(r.closed_24h) / int(r.requests), 4) if r.requests else None}
+                    for r in conn.execute(q)]
+
+    @app.get("/api/pipeline/runs")
+    def pipeline_runs(engine: Eng, limit: Annotated[int, Query(ge=1, le=100)] = 10) -> list[dict]:
+        """Latest pipeline runs, newest first, including failed ones and the checks that failed."""
+        q = select(db.pipeline_runs).order_by(db.pipeline_runs.c.id.desc()).limit(limit)
+        with engine.connect() as conn:
+            if not inspect(conn).has_table("pipeline_runs"):
+                return []
+            out = []
+            for r in conn.execute(q).mappings():
+                checks = json.loads(r["checks"]) if r["checks"] else []
+                out.append({**{k: r[k] for k in ("id", "first_day", "last_day", "status", "rows", "message")},
+                            "started_at": r["started_at"].isoformat(),
+                            "finished_at": r["finished_at"].isoformat() if r["finished_at"] else None,
+                            "failed_checks": [ch for ch in checks if not ch["ok"]]})
+            return out
 
     return app
 

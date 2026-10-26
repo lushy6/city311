@@ -1,0 +1,105 @@
+# Nightly ingestion: re-pull the last 28 days of NYC 311 data, validate it, load PostgreSQL, publish the run report.
+# A failed check or crash fails the job and opens (or comments on) one "pipeline-alert" issue, so failures are seen.
+# Manual runs can backfill an explicit day range.
+name: Nightly pipeline
+
+on:
+  schedule:
+    - cron: "17 9 * * *"  # 09:17 UTC daily, after NYC Open Data's overnight refresh
+  workflow_dispatch:
+    inputs:
+      first_day:
+        description: "Backfill first day (YYYY-MM-DD); leave empty for the nightly window"
+        required: false
+      last_day:
+        description: "Backfill last day (YYYY-MM-DD)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-pipeline
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: city311
+          POSTGRES_PASSWORD: ci_only_password
+          POSTGRES_DB: city311
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U city311" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://city311:ci_only_password@localhost:5432/city311
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+      - run: python -m pip install -r api/requirements.txt
+      - name: Run pipeline
+        id: run
+        working-directory: api
+        env:
+          FIRST: ${{ inputs.first_day }}
+          LAST: ${{ inputs.last_day }}
+        run: |
+          if [ -n "$FIRST" ] && [ -n "$LAST" ]; then
+            python -m app.pipeline --report ../run.json backfill "$FIRST" "$LAST"
+          else
+            python -m app.pipeline --report ../run.json nightly --lag 2 --window 28
+          fi
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f run.json ]; then
+            python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open("run.json"))
+          print(f"## Pipeline {r['status']}: {r['message']}\n")
+          print("| day | check | severity | ok | detail |\n|---|---|---|---|---|")
+          for c in r["checks"]:
+              if not c["ok"] or c["name"] == "volume_vs_trailing_median":
+                  print(f"| {c['day']} | {c['name']} | {c['severity']} | {'yes' if c['ok'] else '**no**'} | {c['detail']} |")
+          EOF
+          else
+            echo "## Pipeline crashed before writing a report (see the Run pipeline log)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pipeline-run-${{ github.run_id }}
+          path: run.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  alert:
+    needs: ingest
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the pipeline-alert issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create pipeline-alert --repo "$REPO" --color B60205 --description "Nightly pipeline failed" 2>/dev/null || true
+          open=$(gh issue list --repo "$REPO" --label pipeline-alert --state open --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --repo "$REPO" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --repo "$REPO" --label pipeline-alert --title "Nightly pipeline failed" \
+              --body "The nightly 311 pipeline failed: $RUN_URL. Close this issue once it is green again."
+          fi

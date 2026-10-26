@@ -48,6 +48,32 @@ month_counts = Table(
 )
 
 
+# Written by the nightly pipeline (app.pipeline): one row per day x agency x complaint type x borough.
+daily_counts = Table(
+    "daily_counts", metadata,
+    Column("day", String(10), primary_key=True),  # 'YYYY-MM-DD', the day the request was created
+    Column("agency", String, primary_key=True),
+    Column("complaint_type", String, primary_key=True),
+    Column("borough", String, primary_key=True),
+    Column("requests", BigInteger, nullable=False),
+    Column("closed_24h", BigInteger, nullable=False),
+)
+
+# One row per pipeline run, including failed ones, so a gap or a failure is visible from the API.
+pipeline_runs = Table(
+    "pipeline_runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
+    Column("first_day", String(10), nullable=False),
+    Column("last_day", String(10), nullable=False),
+    Column("status", String(16), nullable=False),  # running | ok | failed
+    Column("rows", BigInteger, nullable=True),
+    Column("checks", String, nullable=True),  # JSON list of check results
+    Column("message", String, nullable=True),
+)
+
+
 def database_url() -> str:
     return os.environ.get("DATABASE_URL", "sqlite:///city311.db")
 
