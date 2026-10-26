@@ -168,57 +168,71 @@ def days_between(first: str, last: str) -> list[str]:
 
 
 def prior_totals(engine: Engine, before: str) -> list[int]:
-    q = (select(db.daily_counts.c.day, func.sum(db.daily_counts.c.requests))
-         .where(db.daily_counts.c.day < before).group_by(db.daily_counts.c.day).order_by(db.daily_counts.c.day))
+    """Daily request totals for the 28 calendar days before `before` (a gap stays a gap, not older data)."""
+    since = (date.fromisoformat(before) - timedelta(days=28)).isoformat()
+    c = db.daily_counts.c
+    q = (select(c.day, func.sum(c.requests)).where(c.day < before, c.day >= since)
+         .group_by(c.day).order_by(c.day))
     with engine.connect() as conn:
-        return [int(r[1]) for r in conn.execute(q)][-28:]
+        return [int(r[1]) for r in conn.execute(q)]
 
 
-def run(engine: Engine, days: list[str], fetch: Fetcher, header: list[str] | None = None) -> dict:
-    """Fetch, check and load `days`. All-or-nothing: an error check means no day in the window is written."""
+def run(engine: Engine, days: list[str], fetch: Fetcher, schema: Callable[[], list[str]] | None = None) -> dict:
+    """Fetch, check and load `days`. All-or-nothing: an error check means no day in the window is written.
+
+    Once the run row exists, any failure (network, database, interrupt) marks it failed before re-raising,
+    and a successful load commits the data and the "ok" status in the same transaction."""
     db.metadata.create_all(engine)
-    started = datetime.now(timezone.utc)
     with engine.begin() as conn:
         run_id = conn.execute(insert(db.pipeline_runs).values(
-            started_at=started, first_day=days[0], last_day=days[-1], status="running")).inserted_primary_key[0]
+            started_at=datetime.now(timezone.utc), first_day=days[0], last_day=days[-1],
+            status="running")).inserted_primary_key[0]
 
-    checks: list[Check] = check_schema(header) if header is not None else []
-    history = prior_totals(engine, days[0])
-    batches = []
+    checks: list[Check] = []
     try:
+        if schema is not None:
+            checks += check_schema(schema())
+        history = prior_totals(engine, days[0])
+        batches = []
         for day in days:
             rows = fetch(day)
             checks += check_day(day, rows, history)
             history.append(len(rows))
             batches.append((day, aggregate(day, rows), len(rows)))
-    except Exception as exc:  # record the crash, then re-raise for exit code 2
-        _finish(engine, run_id, "failed", None, checks, f"crashed: {exc!r}")
+
+        errors = [c for c in checks if not c.ok and c.severity == "error"]
+        total = sum(n for _, _, n in batches)
+        if errors:
+            msg = f"{len(errors)} error check(s) failed; nothing loaded"
+            with engine.begin() as conn:
+                _finish(conn, run_id, "failed", total, checks, msg)
+            return {"run_id": run_id, "status": "failed", "rows": total, "message": msg,
+                    "checks": [asdict(c) for c in checks]}
+
+        warnings = [c for c in checks if not c.ok]
+        msg = f"loaded {len(days)} day(s), {total} rows" + (f", {len(warnings)} warning(s)" if warnings else "")
+        with engine.begin() as conn:  # replace the window's days and mark the run ok, atomically
+            conn.execute(delete(db.daily_counts).where(db.daily_counts.c.day.in_(days)))
+            for _, agg, _ in batches:
+                if agg:
+                    conn.execute(insert(db.daily_counts), agg)
+            _finish(conn, run_id, "ok", total, checks, msg)
+        return {"run_id": run_id, "status": "ok", "rows": total, "message": msg,
+                "checks": [asdict(c) for c in checks]}
+    except BaseException as exc:
+        # The public run log gets only the error class; the full error goes to the job log via main().
+        try:
+            with engine.begin() as conn:
+                _finish(conn, run_id, "failed", None, checks, f"crashed: {type(exc).__name__}")
+        except Exception:
+            pass  # the database itself may be what failed; never mask the original error
         raise
 
-    errors = [c for c in checks if not c.ok and c.severity == "error"]
-    total = sum(n for _, _, n in batches)
-    if errors:
-        msg = f"{len(errors)} error check(s) failed; nothing loaded"
-        _finish(engine, run_id, "failed", total, checks, msg)
-        return {"run_id": run_id, "status": "failed", "rows": total, "message": msg,
-                "checks": [asdict(c) for c in checks]}
 
-    with engine.begin() as conn:  # replace the window's days in one transaction
-        conn.execute(delete(db.daily_counts).where(db.daily_counts.c.day.in_(days)))
-        for _, agg, _ in batches:
-            if agg:
-                conn.execute(insert(db.daily_counts), agg)
-    warnings = [c for c in checks if not c.ok]
-    msg = f"loaded {len(days)} day(s), {total} rows" + (f", {len(warnings)} warning(s)" if warnings else "")
-    _finish(engine, run_id, "ok", total, checks, msg)
-    return {"run_id": run_id, "status": "ok", "rows": total, "message": msg, "checks": [asdict(c) for c in checks]}
-
-
-def _finish(engine: Engine, run_id: int, status: str, rows: int | None, checks: list[Check], message: str) -> None:
-    with engine.begin() as conn:
-        conn.execute(update(db.pipeline_runs).where(db.pipeline_runs.c.id == run_id).values(
-            finished_at=datetime.now(timezone.utc), status=status, rows=rows, message=message,
-            checks=json.dumps([asdict(c) for c in checks])))
+def _finish(conn, run_id: int, status: str, rows: int | None, checks: list[Check], message: str) -> None:
+    conn.execute(update(db.pipeline_runs).where(db.pipeline_runs.c.id == run_id).values(
+        finished_at=datetime.now(timezone.utc), status=status, rows=rows, message=message,
+        checks=json.dumps([asdict(c) for c in checks])))
 
 
 # ---------- CLI ----------
@@ -249,7 +263,7 @@ def main(argv: list[str]) -> int:
                 days = days_between((last - timedelta(days=args.window - 1)).isoformat(), last.isoformat())
             else:
                 days = days_between(args.first, args.last)
-            result = run(engine, days, fetch_day, header=fetch_schema())
+            result = run(engine, days, fetch_day, schema=fetch_schema)
     except Exception as exc:
         print(f"pipeline crashed: {exc!r}", file=sys.stderr)
         return 2

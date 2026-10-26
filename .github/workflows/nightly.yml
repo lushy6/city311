@@ -53,6 +53,10 @@ jobs:
           FIRST: ${{ inputs.first_day }}
           LAST: ${{ inputs.last_day }}
         run: |
+          if { [ -n "$FIRST" ] && [ -z "$LAST" ]; } || { [ -z "$FIRST" ] && [ -n "$LAST" ]; }; then
+            echo "::error::Set both first_day and last_day for a backfill, or neither for the nightly window."
+            exit 1
+          fi
           if [ -n "$FIRST" ] && [ -n "$LAST" ]; then
             python -m app.pipeline --report ../run.json backfill "$FIRST" "$LAST"
           else

@@ -246,7 +246,7 @@ async function loadPipeline() {
     root.replaceChildren(statusBadge(r.status));
     const when = r.finished_at || r.started_at;
     root.append(el("p", { class: "run-meta" },
-      `${r.message || ""} · days ${r.first_day} to ${r.last_day} · ${new Date(when + (when.endsWith("Z") || when.includes("+") ? "" : "Z")).toLocaleString()}`));
+      `${r.message || ""} · days ${r.first_day} to ${r.last_day} · ${new Date(/(Z|[+-]\d\d:\d\d)$/.test(when) ? when : when + "Z").toLocaleString()}`));  // SQLite drops the offset; it is UTC
     if (r.failed_checks.length) {
       const ul = el("ul", { class: "checks" });
       for (const c of r.failed_checks) ul.append(el("li", {}, `${c.severity}: ${c.name} (${c.day}): ${c.detail}`));

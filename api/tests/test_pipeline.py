@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -84,7 +86,33 @@ def test_crash_is_recorded_then_raised(engine):
         raise AssertionError("expected the crash to propagate")
     with engine.connect() as conn:
         r = conn.execute(select(db.pipeline_runs)).mappings().one()
-    assert r["status"] == "failed" and "network down" in r["message"]
+    assert r["status"] == "failed" and r["message"] == "crashed: OSError"
+    assert "network down" not in r["message"]  # details go to the job log, not the public run log
+
+
+@pytest.mark.parametrize("where", ["schema", "history", "load"])
+def test_failures_outside_the_fetch_loop_mark_the_run_failed(engine, monkeypatch, where):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("boom")
+    schema = broken if where == "schema" else (lambda: list(pipeline.EXPECTED_SCHEMA))
+    if where == "history":
+        monkeypatch.setattr(pipeline, "prior_totals", broken)
+    if where == "load":
+        monkeypatch.setattr(pipeline, "aggregate", lambda day, rows: [{"day": day}])  # violates NOT NULL on insert
+    with pytest.raises(Exception):
+        pipeline.run(engine, ["2026-10-01"], lambda d: good_day(d), schema=schema)
+    with engine.connect() as conn:
+        r = conn.execute(select(db.pipeline_runs)).mappings().one()
+        loaded = conn.execute(select(db.daily_counts)).fetchall()
+    assert r["status"] == "failed" and r["message"].startswith("crashed:")
+    assert loaded == []
+
+
+def test_volume_history_ignores_days_older_than_28(engine):
+    old = {f"2026-08-{d:02d}": good_day(f"2026-08-{d:02d}", n=5) for d in range(1, 11)}
+    pipeline.run(engine, list(old), old.__getitem__)
+    assert pipeline.prior_totals(engine, "2026-10-20") == []           # all older than 28 days
+    assert pipeline.prior_totals(engine, "2026-08-11") == [5] * 10
 
 
 def test_api_exposes_daily_and_runs(engine):
