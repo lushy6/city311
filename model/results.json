@@ -1,0 +1,307 @@
+{
+  "provenance": {
+    "git_commit": "6c4e8f7",
+    "git_dirty": false,
+    "table_sha256": "2d82ba4c8dad5f03",
+    "seed": 311
+  },
+  "split": {
+    "train": "2025-10-01..2026-06-30",
+    "validation": "2026-07",
+    "test": "2026-08-01..2026-09-30",
+    "final_fit": "2025-10-01..2026-07-31",
+    "n_train_final": 3310814,
+    "n_test": 651990,
+    "test_positive_rate": 0.5811362137456096
+  },
+  "tuning": [
+    {
+      "family": "lookup",
+      "model": "lookup rate by complaint_type",
+      "val_log_loss": 0.23157176294659657,
+      "fit_s": 0.29294310000841506
+    },
+    {
+      "family": "lookup",
+      "model": "lookup rate by agency > complaint_type > descriptor",
+      "val_log_loss": 0.2049592014795961,
+      "fit_s": 0.7805375999887474
+    },
+    {
+      "family": "logistic",
+      "model": "logistic regression (one-hot, C=0.1)",
+      "val_log_loss": 0.20662841200828552,
+      "fit_s": 4.449868700001389
+    },
+    {
+      "family": "logistic",
+      "model": "logistic regression (one-hot, C=1)",
+      "val_log_loss": 0.20515696704387665,
+      "fit_s": 5.024898200004827
+    },
+    {
+      "family": "logistic",
+      "model": "logistic regression (one-hot, C=10)",
+      "val_log_loss": 0.2053077518939972,
+      "fit_s": 5.4989776000147685
+    },
+    {
+      "family": "boosted",
+      "model": "gradient boosting (HistGB, 31 leaves, 300 trees)",
+      "val_log_loss": 0.1998750635598981,
+      "fit_s": 13.587410300009651
+    },
+    {
+      "family": "boosted",
+      "model": "gradient boosting (HistGB, 127 leaves, 300 trees)",
+      "val_log_loss": 0.20184929316539604,
+      "fit_s": 18.523631299991393
+    },
+    {
+      "family": "boosted",
+      "model": "gradient boosting (HistGB, 255 leaves, 500 trees)",
+      "val_log_loss": 0.20913777578059944,
+      "fit_s": 32.03293740001391
+    }
+  ],
+  "test": [
+    {
+      "model": "constant (training rate)",
+      "log_loss": 0.6799416774613593,
+      "brier": 0.24342620982118104,
+      "auc": 0.5,
+      "accuracy": 0.5811362137456096
+    },
+    {
+      "model": "lookup rate by complaint_type",
+      "log_loss": 0.22510697441749006,
+      "brier": 0.06986565750496201,
+      "auc": 0.9615529190521086,
+      "accuracy": 0.9057439531281155
+    },
+    {
+      "model": "lookup rate by agency > complaint_type > descriptor",
+      "log_loss": 0.212689812093481,
+      "brier": 0.0656943842849369,
+      "auc": 0.9662935424451907,
+      "accuracy": 0.9102578260402767
+    },
+    {
+      "model": "logistic regression (one-hot, C=1)",
+      "log_loss": 0.21322074141960662,
+      "brier": 0.06641354597206801,
+      "auc": 0.9667882403812647,
+      "accuracy": 0.901949416402092
+    },
+    {
+      "model": "gradient boosting (HistGB, 31 leaves, 300 trees)",
+      "log_loss": 0.20592740949385363,
+      "brier": 0.06392673660572062,
+      "auc": 0.97044213756435,
+      "accuracy": 0.9060599088943082
+    }
+  ],
+  "boosted_vs_best_baseline": {
+    "baseline": "lookup rate by agency > complaint_type > descriptor",
+    "mean_log_loss_diff": -0.006762402599627362,
+    "ci95_day_bootstrap": [
+      -0.008744403950104014,
+      -0.004802002404257154
+    ]
+  },
+  "calibration": {
+    "lookup rate by agency > complaint_type > descriptor": [
+      {
+        "bin": "0.0-0.1",
+        "n": 154241,
+        "mean_predicted": 0.030557648534786146,
+        "observed": 0.02805350069047789
+      },
+      {
+        "bin": "0.1-0.2",
+        "n": 64675,
+        "mean_predicted": 0.15812899254134777,
+        "observed": 0.20211828372632393
+      },
+      {
+        "bin": "0.2-0.3",
+        "n": 35461,
+        "mean_predicted": 0.2435734613419462,
+        "observed": 0.28820394235921154
+      },
+      {
+        "bin": "0.3-0.4",
+        "n": 23470,
+        "mean_predicted": 0.37966957011662905,
+        "observed": 0.3975287601193012
+      },
+      {
+        "bin": "0.4-0.5",
+        "n": 20207,
+        "mean_predicted": 0.4618107102493291,
+        "observed": 0.23684861681595487
+      },
+      {
+        "bin": "0.5-0.6",
+        "n": 19693,
+        "mean_predicted": 0.530590998678101,
+        "observed": 0.50022850759153
+      },
+      {
+        "bin": "0.6-0.7",
+        "n": 8294,
+        "mean_predicted": 0.6448444873263244,
+        "observed": 0.6206896551724138
+      },
+      {
+        "bin": "0.7-0.8",
+        "n": 3364,
+        "mean_predicted": 0.731691563172504,
+        "observed": 0.7571343638525565
+      },
+      {
+        "bin": "0.8-0.9",
+        "n": 8069,
+        "mean_predicted": 0.8594014958219471,
+        "observed": 0.9271285165448011
+      },
+      {
+        "bin": "0.9-1.0",
+        "n": 314516,
+        "mean_predicted": 0.9945629987821184,
+        "observed": 0.9924232789428836
+      }
+    ],
+    "gradient boosting (HistGB, 31 leaves, 300 trees)": [
+      {
+        "bin": "0.0-0.1",
+        "n": 169310,
+        "mean_predicted": 0.028836373293777594,
+        "observed": 0.029962790148248774
+      },
+      {
+        "bin": "0.1-0.2",
+        "n": 48000,
+        "mean_predicted": 0.14651792038895617,
+        "observed": 0.18722916666666667
+      },
+      {
+        "bin": "0.2-0.3",
+        "n": 31832,
+        "mean_predicted": 0.24708135438240858,
+        "observed": 0.3156572003015833
+      },
+      {
+        "bin": "0.3-0.4",
+        "n": 25662,
+        "mean_predicted": 0.3491706978879703,
+        "observed": 0.370197178707817
+      },
+      {
+        "bin": "0.4-0.5",
+        "n": 21827,
+        "mean_predicted": 0.4481227495045696,
+        "observed": 0.4024373482384203
+      },
+      {
+        "bin": "0.5-0.6",
+        "n": 16769,
+        "mean_predicted": 0.5476938261794488,
+        "observed": 0.46579998807323036
+      },
+      {
+        "bin": "0.6-0.7",
+        "n": 11165,
+        "mean_predicted": 0.6455880510148277,
+        "observed": 0.5509180474697716
+      },
+      {
+        "bin": "0.7-0.8",
+        "n": 6292,
+        "mean_predicted": 0.7454760368250337,
+        "observed": 0.6876986649713922
+      },
+      {
+        "bin": "0.8-0.9",
+        "n": 4965,
+        "mean_predicted": 0.8525707164819125,
+        "observed": 0.8940584088620342
+      },
+      {
+        "bin": "0.9-1.0",
+        "n": 316168,
+        "mean_predicted": 0.9947643593350998,
+        "observed": 0.9924312390880797
+      }
+    ]
+  },
+  "per_agency": [
+    {
+      "agency": "NYPD",
+      "n": 300574,
+      "rate": 0.993332756658926,
+      "lookup_log_loss": 0.04084758561420906,
+      "boosted_log_loss": 0.04073577287707409
+    },
+    {
+      "agency": "HPD",
+      "n": 111937,
+      "rate": 0.03621680052172204,
+      "lookup_log_loss": 0.12011025005788549,
+      "boosted_log_loss": 0.11966440451686726
+    },
+    {
+      "agency": "DSNY",
+      "n": 59109,
+      "rate": 0.29927760577915374,
+      "lookup_log_loss": 0.5178586445327331,
+      "boosted_log_loss": 0.47753906926064493
+    },
+    {
+      "agency": "DOT",
+      "n": 45554,
+      "rate": 0.3129911753084252,
+      "lookup_log_loss": 0.3741325353582859,
+      "boosted_log_loss": 0.340993865932378
+    },
+    {
+      "agency": "DEP",
+      "n": 39858,
+      "rate": 0.4951828992924883,
+      "lookup_log_loss": 0.6569273589378348,
+      "boosted_log_loss": 0.6910875836696457
+    },
+    {
+      "agency": "DPR",
+      "n": 33800,
+      "rate": 0.16857988165680474,
+      "lookup_log_loss": 0.3230401590692971,
+      "boosted_log_loss": 0.30458576774027113
+    },
+    {
+      "agency": "DOB",
+      "n": 22501,
+      "rate": 0.41447046797920095,
+      "lookup_log_loss": 0.7257023990647368,
+      "boosted_log_loss": 0.7063021941109296
+    }
+  ],
+  "permutation_importance": {
+    "descriptor": 1.089420234337,
+    "agency": 0.14001785160327682,
+    "complaint_type": 0.049830010320779744,
+    "dayofweek": 0.010816022082828475,
+    "incident_zip": 0.006279802438929838,
+    "hour": 0.006092863852513591,
+    "community_board": 0.004050021289608463,
+    "location_type": 0.0011359978382942948,
+    "open_data_channel_type": 0.0009578004671083884,
+    "longitude": 0.0005194991911967872,
+    "address_type": 0.00043717551260627485,
+    "latitude": 0.00020974994989275686,
+    "midnight_stamp": 1.2654318495286532e-06,
+    "is_weekend": 7.322753164118456e-07,
+    "borough": -2.1648881641522788e-05
+  },
+  "runtime_s": 115.82937610000954
+}
