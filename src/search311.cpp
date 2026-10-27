@@ -277,7 +277,8 @@ struct Latency {
   double p50_ms, p95_ms, p99_ms, qps;
 };
 
-Latency measure(const Corpus& c, const std::vector<EvalQuery>& queries, size_t k, size_t repeat, unsigned threads, Scoring scoring) {
+Latency measure(const Corpus& c, const std::vector<EvalQuery>& queries, size_t k, size_t repeat, unsigned threads, Scoring scoring,
+                bool exhaustive) {
   std::vector<std::vector<double>> per_thread(threads);
   const auto start = Clock::now();
   std::vector<std::thread> pool;
@@ -286,7 +287,7 @@ Latency measure(const Corpus& c, const std::vector<EvalQuery>& queries, size_t k
       for (size_t r = 0; r < repeat; ++r) {
         for (const EvalQuery& q : queries) {
           const auto t0 = Clock::now();
-          const auto hits = c.index.search(q.text, k, scoring);
+          const auto hits = exhaustive ? c.index.search_exhaustive(q.text, k, scoring) : c.index.search(q.text, k, scoring);
           per_thread[t].push_back(seconds_since(t0) * 1000.0);
           if (hits.size() > k) std::abort();  // keeps the call from being optimised away
         }
@@ -391,9 +392,11 @@ int main(int argc, char** argv) {
     Corpus corpus = build_corpus(files);
     const double build_s = seconds_since(t_build);
     corpus.index.set_bm25f(spec.empty() ? default_params() : parse_params(spec));
+    const auto t_prune = Clock::now();
+    corpus.index.prepare_pruning();
     std::cerr << "indexed " << corpus.index.doc_count() << " documents, " << corpus.index.term_count() << " terms, "
-              << corpus.index.posting_count() << " postings in " << build_s << " s (peak memory " << peak_memory_mib()
-              << " MiB)\n";
+              << corpus.index.posting_count() << " postings in " << build_s << " s, block bounds in " << seconds_since(t_prune)
+              << " s (peak memory " << peak_memory_mib() << " MiB)\n";
 
     if (command == "query") {
       const Scoring scoring = scoring_name == "bm25" ? Scoring::Bm25 : Scoring::Bm25F;
@@ -446,11 +449,27 @@ int main(int argc, char** argv) {
       std::cout << "term-freq      " << tf.ndcg << "    " << tf.precision << "\n";
       std::cout << "BM25           " << bm25.ndcg << "    " << bm25.precision << "\n";
       std::cout << "BM25F          " << bm25f.ndcg << "    " << bm25f.precision << "   (--bm25f " << format_params(corpus.index.bm25f()) << ")\n";
+      // Block-max WAND must return exactly what exhaustive scoring returns: same documents, same order,
+      // bit-identical scores. Any difference is a bug, so it fails the run instead of being reported.
+      size_t compared = 0;
+      for (const Scoring scoring : {Scoring::Bm25, Scoring::Bm25F}) {
+        for (const EvalQuery& q : queries) {
+          const auto a = corpus.index.search_exhaustive(q.text, k, scoring);
+          const auto b = corpus.index.search_block_max_wand(q.text, k, scoring);
+          bool same = a.size() == b.size();
+          for (size_t i = 0; same && i < a.size(); ++i) same = a[i].doc == b[i].doc && a[i].score == b[i].score;
+          if (!same) throw std::runtime_error("block-max WAND differs from exhaustive on: " + q.text);
+          ++compared;
+        }
+      }
+      std::cout << "block-max WAND top " << k << " identical to exhaustive on " << compared << " query/scorer pairs\n";
       for (const auto& [name, scoring] : {std::pair<const char*, Scoring>{"BM25", Scoring::Bm25}, {"BM25F", Scoring::Bm25F}}) {
-        const Latency lat = measure(corpus, queries, k, repeat, threads, scoring);
-        std::cout << std::setprecision(3) << name << " latency (" << threads << " thread" << (threads == 1 ? "" : "s")
-                  << "): p50 " << lat.p50_ms << " ms, p95 " << lat.p95_ms << " ms, p99 " << lat.p99_ms << " ms, "
-                  << std::setprecision(0) << lat.qps << " queries/s\n";
+        for (const bool exhaustive : {true, false}) {
+          const Latency lat = measure(corpus, queries, k, repeat, threads, scoring, exhaustive);
+          std::cout << std::setprecision(3) << name << (exhaustive ? " exhaustive" : " block-max WAND") << " latency (" << threads
+                    << " thread" << (threads == 1 ? "" : "s") << "): p50 " << lat.p50_ms << " ms, p95 " << lat.p95_ms << " ms, p99 "
+                    << lat.p99_ms << " ms, " << std::setprecision(0) << lat.qps << " queries/s\n";
+        }
       }
     } else {
       throw std::runtime_error("unknown command: " + command);

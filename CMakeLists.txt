@@ -50,3 +50,12 @@ add_test(NAME index COMMAND test_index)
 add_executable(test_analysis tests/test_analysis.cpp)
 target_link_libraries(test_analysis PRIVATE city311)
 add_test(NAME analysis COMMAND test_analysis)
+
+# Mutation check, enforced: the index test built with block bounds 3% too low must FAIL. If it ever passes,
+# the block-max WAND equivalence test has stopped detecting unsafe pruning. (Bit-identical scores between the
+# two search paths also rely on ISO floating point: do not add -ffast-math or /fp:fast.)
+add_executable(test_index_broken tests/test_index.cpp)
+target_link_libraries(test_index_broken PRIVATE city311)
+target_compile_definitions(test_index_broken PRIVATE CITY311_BROKEN_BLOCK_BOUND)
+add_test(NAME index_broken_bound_must_fail COMMAND test_index_broken)
+set_tests_properties(index_broken_bound_must_fail PROPERTIES WILL_FAIL TRUE)

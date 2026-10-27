@@ -1,6 +1,9 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -193,9 +196,141 @@ void bm25f_is_finite_with_empty_fields_and_saturated_counts() {
   CHECK(hits[0].doc == 1);  // more occurrences still scores higher
 }
 
+bool same_hits(const std::vector<city311::Hit>& a, const std::vector<city311::Hit>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].doc != b[i].doc || a[i].score != b[i].score) return false;  // bit-identical, not approximately equal
+  }
+  return true;
+}
+
+// Block-max WAND must return exactly the exhaustive top k. Random corpora with a skewed vocabulary (long
+// posting lists spanning many blocks), duplicated documents (exact score ties across blocks), queries with
+// repeated and unknown words, k from 1 to more than the corpus, both scorers and several BM25F settings.
+void block_max_wand_matches_exhaustive() {
+  size_t compared = 0;
+  for (uint32_t seed = 1; seed <= 12; ++seed) {
+    std::mt19937 rng(seed);
+    const size_t vocab = 20 + seed * 7;
+    std::vector<std::string> words;
+    for (size_t i = 0; i < vocab; ++i) words.push_back("w" + std::to_string(i));
+    auto word = [&] {  // roughly Zipf: low indexes are common
+      const double u = std::uniform_real_distribution<double>(0.0, 1.0)(rng);
+      return words[std::min(vocab - 1, static_cast<size_t>(std::pow(u, 2.5) * static_cast<double>(vocab)))];
+    };
+    city311::InvertedIndex idx;
+    std::vector<city311::FieldTokens> made;
+    const size_t docs = 500 + seed * 250;
+    for (size_t d = 0; d < docs; ++d) {
+      city311::FieldTokens f;
+      if (!made.empty() && rng() % 10 == 0) {
+        f = made[rng() % made.size()];  // exact duplicate of an earlier document
+      } else {
+        for (size_t fi = 0; fi < city311::kFields; ++fi) {
+          const size_t n = rng() % (fi == 1 ? 9 : 4);
+          for (size_t t = 0; t < n; ++t) f[fi].push_back(word());
+        }
+      }
+      made.push_back(f);
+      idx.add_document(f);
+    }
+    for (int setting = 0; setting < 3; ++setting) {
+      city311::Bm25fParams p;
+      if (setting == 1) {
+        p.weight = {1.0, 0.5, 1.0, 1.0};
+        p.b = {0.0, 0.75, 0.0, 0.75};
+      } else if (setting == 2) {
+        p.weight = {4.0, 0.5, 2.0, 0.5};
+        p.b = {0.5, 0.75, 0.0, 0.0};
+        p.k1 = 2.0;
+      }
+      idx.set_bm25f(p);
+      CHECK(!idx.pruning_ready(city311::Scoring::Bm25F));  // new parameters make old bounds stale
+      idx.prepare_pruning();
+      CHECK(idx.pruning_ready(city311::Scoring::Bm25) && idx.pruning_ready(city311::Scoring::Bm25F));
+      CHECK(!idx.pruning_ready(city311::Scoring::TermFrequency));
+      for (int qi = 0; qi < 60; ++qi) {
+        std::string q;
+        const size_t len = 1 + rng() % 6;
+        for (size_t t = 0; t < len; ++t) q += (rng() % 12 == 0 ? std::string("unknownword") : word()) + " ";
+        if (qi % 7 == 0) q += q;  // repeated words count once
+        for (const size_t k : {size_t{1}, size_t{3}, size_t{10}, size_t{50}, docs + 5}) {
+          for (const auto scoring : {city311::Scoring::Bm25, city311::Scoring::Bm25F}) {
+            const auto a = idx.search_exhaustive(q, k, scoring);
+            const auto b = idx.search_block_max_wand(q, k, scoring);
+            const bool same = same_hits(a, b);
+            CHECK(same);
+            if (!same) std::cerr << "  seed " << seed << " setting " << setting << " k " << k << " query '" << q << "'\n";
+            CHECK(same_hits(idx.search(q, k, scoring), b));  // search() uses the pruned path once prepared
+            ++compared;
+          }
+        }
+      }
+    }
+  }
+  CHECK(compared == 12 * 3 * 60 * 5 * 2);
+}
+
+// Adding a document after prepare_pruning() makes the bounds stale; search() must fall back, not use them.
+void stale_bounds_are_not_used() {
+  auto idx = tiny_index();
+  idx.prepare_pruning();
+  CHECK(idx.pruning_ready(city311::Scoring::Bm25));
+  idx.add_document(tokens_of("rat rat rat rat"));
+  CHECK(!idx.pruning_ready(city311::Scoring::Bm25));
+  const auto hits = idx.search("rat", 1);
+  CHECK(same_hits(hits, idx.search_exhaustive("rat", 1)));
+  CHECK(same_hits(idx.search_block_max_wand("rat", 2, city311::Scoring::Bm25), idx.search_exhaustive("rat", 2)));
+}
+
+// Review findings: a zero field weight scored postings exactly 0, which put a document into the exhaustive
+// result twice (so zero weights are now rejected); a huge k used to throw on the pruned path.
+void zero_scores_huge_k_and_invalid_params() {
+  city311::InvertedIndex idx;
+  idx.add_document(fields_of({"rat"}, {"mouse"}, {}, {}));
+  idx.add_document(fields_of({}, {"rat", "mouse"}, {}, {}));
+  idx.add_document(fields_of({}, {"rat"}, {}, {}));
+  city311::Bm25fParams p;
+  p.weight = {1.0, 1e-3, 1.0, 1.0};  // the smallest kind of weight still allowed: tiny but positive
+  idx.set_bm25f(p);
+  idx.prepare_pruning();
+  const auto exh = idx.search_exhaustive("mouse rat", 20, city311::Scoring::Bm25F);
+  CHECK(exh.size() == 3);  // each document once
+  CHECK(same_hits(exh, idx.search_block_max_wand("mouse rat", 20, city311::Scoring::Bm25F)));
+  for (const auto& h : exh) CHECK(h.score > 0.0f);
+
+  const size_t huge = size_t{1} << 61;
+  CHECK(same_hits(idx.search_block_max_wand("rat", huge, city311::Scoring::Bm25), idx.search_exhaustive("rat", huge)));
+
+  auto rejects = [&](city311::Bm25fParams bad) {
+    try {
+      idx.set_bm25f(bad);
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  city311::Bm25fParams bad = p;
+  bad.k1 = 0.0;
+  CHECK(rejects(bad));
+  bad = p;
+  bad.b[1] = 1.5;
+  CHECK(rejects(bad));
+  bad = p;
+  bad.weight[2] = -1.0;
+  CHECK(rejects(bad));
+  bad = p;
+  bad.weight[1] = 0.0;
+  CHECK(rejects(bad));
+  CHECK(idx.pruning_ready(city311::Scoring::Bm25F));  // a rejected setting leaves the index as it was
+}
+
 }  // namespace
 
 int main() {
+  zero_scores_huge_k_and_invalid_params();
+  block_max_wand_matches_exhaustive();
+  stale_bounds_are_not_used();
   bm25f_matches_hand_computation();
   bm25f_fixes_the_decoy_failure();
   bm25f_is_finite_with_empty_fields_and_saturated_counts();

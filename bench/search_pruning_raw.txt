@@ -1,0 +1,63 @@
+# Raw output behind bench/search_pruning.md, 2026-10-26, full-year corpus, g++ 16.1.0 Release, Windows 11.
+#
+# Copied from the terminal output of `search311 eval` (stdout; the first run also shows the stderr index line).
+# These runs used the block-max WAND code before the review fixes. The fixes (k capped at the document count,
+# BM25F parameters validated) do not change either search path's per-query work, so the timings stand.
+#
+# Not used: a later rerun was made with a first fix for the zero-weight bug that added a second per-document
+# array to the exhaustive path. It roughly doubled exhaustive latency (BM25F p50 21 -> 44 ms) while block-max
+# WAND stayed at 1.6-1.7 ms, which would have inflated the speedup. That fix was replaced by rejecting zero
+# weights, restoring the exhaustive path measured here. (The machine was also short of memory during that
+# rerun, so how much of the slowdown was the array is not known.)
+
+## training queries, 1 thread, run 1   (./build/search311 eval --queries eval/queries.tsv --repeat 20 --threads 1 data/raw/*.csv)
+indexed 3963896 documents, 7610 terms, 38775433 postings in 8.61033 s, block bounds in 0.285575 s (peak memory 808.289 MiB)
+judged 36 queries in 0.453626 s
+queries scored: 36 of 36
+scoring        nDCG@10   fully-relevant precision@10
+term-freq      0.9117    0.8111
+BM25           0.9226    0.8778
+BM25F          0.9903    0.9750   (--bm25f 1,0.5,1,1,0,0.75,0,0.75,1.2)
+block-max WAND top 10 identical to exhaustive on 72 query/scorer pairs
+BM25 exhaustive latency (1 thread): p50 17.779 ms, p95 38.596 ms, p99 41.943 ms, 51 queries/s
+BM25 block-max WAND latency (1 thread): p50 1.717 ms, p95 7.480 ms, p99 7.828 ms, 452 queries/s
+BM25F exhaustive latency (1 thread): p50 21.011 ms, p95 49.204 ms, p99 50.856 ms, 42 queries/s
+BM25F block-max WAND latency (1 thread): p50 1.651 ms, p95 6.186 ms, p99 6.652 ms, 493 queries/s
+
+## training queries, 1 thread, runs 2 and 3   (same command; only the latency lines were kept)
+BM25 exhaustive latency (1 thread): p50 17.263 ms, p95 39.218 ms, p99 42.018 ms, 50 queries/s
+BM25 block-max WAND latency (1 thread): p50 1.810 ms, p95 7.473 ms, p99 8.607 ms, 435 queries/s
+BM25F exhaustive latency (1 thread): p50 20.174 ms, p95 47.793 ms, p99 52.996 ms, 42 queries/s
+BM25F block-max WAND latency (1 thread): p50 1.675 ms, p95 6.076 ms, p99 7.030 ms, 484 queries/s
+
+BM25 exhaustive latency (1 thread): p50 15.517 ms, p95 35.341 ms, p99 37.365 ms, 58 queries/s
+BM25 block-max WAND latency (1 thread): p50 1.634 ms, p95 7.305 ms, p99 7.654 ms, 460 queries/s
+BM25F exhaustive latency (1 thread): p50 20.536 ms, p95 49.225 ms, p99 52.240 ms, 42 queries/s
+BM25F block-max WAND latency (1 thread): p50 1.839 ms, p95 6.214 ms, p99 7.190 ms, 456 queries/s
+
+## held-out queries, 1 thread   (--queries eval/queries_heldout.tsv --threads 1)
+BM25           0.9214    0.8111
+BM25F          0.9727    0.9250   (--bm25f 1,0.5,1,1,0,0.75,0,0.75,1.2)
+block-max WAND top 10 identical to exhaustive on 72 query/scorer pairs
+BM25 exhaustive latency (1 thread): p50 20.174 ms, p95 34.071 ms, p99 39.656 ms, 48 queries/s
+BM25 block-max WAND latency (1 thread): p50 1.786 ms, p95 4.176 ms, p99 4.514 ms, 503 queries/s
+BM25F exhaustive latency (1 thread): p50 26.461 ms, p95 45.087 ms, p99 52.158 ms, 38 queries/s
+BM25F block-max WAND latency (1 thread): p50 1.693 ms, p95 3.977 ms, p99 4.306 ms, 540 queries/s
+
+## training queries, 8 threads   (--queries eval/queries.tsv --threads 8)
+BM25           0.9226    0.8778
+BM25F          0.9903    0.9750   (--bm25f 1,0.5,1,1,0,0.75,0,0.75,1.2)
+block-max WAND top 10 identical to exhaustive on 72 query/scorer pairs
+BM25 exhaustive latency (8 threads): p50 30.898 ms, p95 61.139 ms, p99 64.892 ms, 246 queries/s
+BM25 block-max WAND latency (8 threads): p50 1.619 ms, p95 7.331 ms, p99 7.630 ms, 3710 queries/s
+BM25F exhaustive latency (8 threads): p50 32.275 ms, p95 69.731 ms, p99 72.538 ms, 226 queries/s
+BM25F block-max WAND latency (8 threads): p50 1.565 ms, p95 6.071 ms, p99 6.278 ms, 4083 queries/s
+
+## training queries, 1 thread, top 100   (--queries eval/queries.tsv --threads 1 --k 100)
+BM25           0.9695    0.8842
+BM25F          0.9874    0.9092   (--bm25f 1,0.5,1,1,0,0.75,0,0.75,1.2)
+block-max WAND top 100 identical to exhaustive on 72 query/scorer pairs
+BM25 exhaustive latency (1 thread): p50 15.859 ms, p95 36.011 ms, p99 37.508 ms, 57 queries/s
+BM25 block-max WAND latency (1 thread): p50 2.070 ms, p95 8.768 ms, p99 12.733 ms, 348 queries/s
+BM25F exhaustive latency (1 thread): p50 20.373 ms, p95 47.479 ms, p99 50.087 ms, 43 queries/s
+BM25F block-max WAND latency (1 thread): p50 2.293 ms, p95 7.945 ms, p99 8.953 ms, 349 queries/s

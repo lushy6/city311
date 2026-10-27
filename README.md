@@ -16,7 +16,7 @@ PostgreSQL/FastAPI/Docker pipeline that serves the results. It runs on a year of
 | Part | What it does | Where |
 |---|---|---|
 | `scan` | Aggregates the CSVs: requests by borough, agency, complaint type and month, plus median time-to-close. Memory-mapped input, multithreaded, quote-aware chunking. | `src/scan.cpp`, `include/city311/` |
-| `search311` | BM25 and field-aware BM25F search over requests ("illegal parking flatbush avenue"), with commands to evaluate against raw term frequency, tune BM25F parameters, and measure latency. | `src/search311.cpp` |
+| `search311` | BM25 and field-aware BM25F search over requests ("illegal parking flatbush avenue"), with exact top-k pruning (block-max WAND) and commands to evaluate against raw term frequency, tune BM25F parameters, and measure latency. | `src/search311.cpp`, `include/city311/inverted_index.hpp` |
 | Pipeline | `scan` writes a TSV report, a loader puts it into PostgreSQL in one transaction, and a FastAPI service serves it. One command: `docker compose up --build`. | `api/`, `docker-compose.yml` |
 | Benchmarks | The same report produced independently by pandas (with pyarrow's CSV reader) and DuckDB; timings are only accepted if the output is byte-identical. | `bench/` |
 | Model | Predicts whether a request closes within 24 h from what is known when it is filed. Time split, three baselines, day-level bootstrap, calibration and per-agency results. | `model/`, [`docs/MODEL.md`](docs/MODEL.md) |
@@ -140,8 +140,14 @@ about 810 MiB peak). Two query sets of 36 queries each: **training** queries (us
 | BM25 | 0.923 | 0.921 | 0.878 | 0.811 |
 | **BM25F** (tuned) | **0.990** | **0.973** | **0.975** | **0.925** |
 
-Speed on the training queries, 1 thread: BM25 median 16.4 ms (51 queries/s), BM25F median 23.1 ms (39 queries/s).
-With 8 threads, throughput is 244 queries/s for BM25 and 216 for BM25F.
+Speed, top 10, full year ([`bench/search_pruning.md`](bench/search_pruning.md); both paths measured in the same session):
+
+| BM25F, training queries | Median latency | Queries/s, 1 thread | Queries/s, 8 threads |
+|---|---:|---:|---:|
+| Exhaustive (score every posting) | 20.2 – 21.0 ms | 42 | 226 |
+| **Block-max WAND** (same results) | **1.65 – 1.84 ms** | **456 – 493** | **4,083** |
+
+Plain BM25 goes from 50–58 to 435–460 queries/s on one thread. Ranges are over three runs.
 
 What this says:
 
@@ -158,10 +164,29 @@ What this says:
   over BM25**. The training score is optimistic by construction; the held-out score is the one to quote.
 - **The held-out set is still synthetic and shares the index.** Both query sets are generated from the same
   indexed fields, and tuning and testing use the same index (different queries only). See limitations.
-- **Cost.** BM25F is about 40% slower per query than BM25 at this size (23.1 vs 16.4 ms median).
-- **Throughput scales poorly across threads** (4.8x on 8 threads, with higher per-query latency), which points to
-  memory bandwidth. Queries touching common terms (an "illegal parking" posting list has about 611,000 entries)
-  score every posting; skipping work with block-max WAND is future work.
+- **Exhaustive scoring was the bottleneck, and pruning removes most of it without changing any result**
+  (for any valid BM25F setting; `set_bm25f` rejects weights <= 0, `b` outside [0, 1] and `k1` <= 0).
+  Queries touching common terms (an "illegal parking" posting list has about 611,000 entries) used to score
+  every posting. Block-max WAND walks documents in id order, keeps an upper bound on the score of every block of 64
+  postings, and skips blocks whose summed bounds cannot beat the current tenth-best score. Both paths add each
+  document's term scores in the same order with the same function, so the scores are bit-identical: `eval`
+  stops with an error if any document, position or score differs, and `tests/test_index.cpp` compares the two on
+  21,600 random query/corpus/k/scorer combinations (including exact score ties). The test is checked against a
+  planted bug: ctest builds it a second time with block bounds 3% too low and requires that build to fail
+  (`index_broken_bound_must_fail`). Two other bugs I planted by hand while developing (skipping one document
+  too far, halving a list bound) also failed it; those are not kept in the build.
+- **An independent review found two edge cases, both fixed and tested.** A zero field weight made some postings
+  score exactly 0, and the *exhaustive* path used "score is 0" to mean "not seen yet", so it listed such
+  documents twice. A very large `--k` made the pruned path try to reserve a heap of that size. The first fix
+  for the zero-weight case (a separate "seen" array) about doubled the exhaustive baseline's latency, which would
+  have made the speedup look twice as large for the wrong reason; zero weights are now rejected instead, and the
+  baseline is the code that was timed.
+- **What the speedup depends on.** About 11x for BM25F at top 10, about 8x at top 100 (a lower score to beat
+  means fewer skips). Queries here are short and structured; long free-text queries full of common words would
+  prune less. Thread scaling also improved (exhaustive 5.4x on 8 threads, block-max WAND about 8x), which fits
+  the earlier memory-bandwidth explanation because far fewer postings are read; I did not measure memory traffic.
+- **Cost of the bounds.** 0.29 s to build after indexing and roughly 7 MB; BM25F bounds are rebuilt when its
+  parameters change (the tuner skips this and scores exhaustively).
 - **A regression found and fixed along the way.** Moving to per-field lengths raised plain-BM25 median latency
   from 15 to 26 ms because of cache misses over 4 M documents; keeping a compact total-length array restored 16 ms.
 
