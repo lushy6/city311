@@ -233,7 +233,8 @@ importance cannot show that borough is irrelevant); the grouped measurement repl
   weeks after it is filed, so each run re-fetches the last 28 days and replaces them in one transaction;
   re-running is idempotent. Error-level checks (missing columns, duplicate keys, rows outside the day,
   more than 1% closed before created, an empty day) block the whole window; warnings (new columns,
-  unknown boroughs, volume outside 0.5x–2x of the trailing 28-day median) are logged and loaded. A live
+  unknown boroughs, volume outside 0.5x–2x of the trailing 28-day median) are logged and loaded. Some closures (mostly HPD)
+  carry only a date, read as midnight; on the created day the pipeline counts these as same-day closes. A live
   12-day backfill on 2026-10-26 loaded 131,796 rows with every check passing. In GitHub Actions the
   database is a throwaway service container, so the scheduled job proves the source still matches the
   contract and alerts on failure; it does not keep a long-lived database (that needs a hosted Postgres).

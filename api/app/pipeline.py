@@ -109,6 +109,12 @@ def _ts(text: str | None) -> datetime | None:
         return None
 
 
+def _date_only_same_day(created: datetime, closed: datetime) -> bool:
+    """Some closures (mostly HPD) carry only a date, read as midnight. On the created day that is a
+    same-day close, not a close before creation."""
+    return closed.time() == datetime.min.time() and closed.date() == created.date()
+
+
 def check_schema(header: list[str]) -> list[Check]:
     missing = [c for c in EXPECTED_SCHEMA if c not in header]
     added = [c for c in header if c not in EXPECTED_SCHEMA]
@@ -125,7 +131,7 @@ def check_day(day: str, rows: list[dict], history: list[int]) -> list[Check]:
     created = [_ts(r.get("created_date")) for r in rows]
     closed = [_ts(r.get("closed_date")) for r in rows]
     outside = sum(1 for c in created if c is None or c.date().isoformat() != day)
-    backwards = sum(1 for a, b in zip(created, closed) if a and b and b < a)
+    backwards = sum(1 for a, b in zip(created, closed) if a and b and b < a and not _date_only_same_day(a, b))
     unknown_borough = sum(1 for r in rows if (r.get("borough") or "").upper() not in BOROUGHS)
     dupes = n - len(set(keys))
     checks = [
@@ -154,7 +160,7 @@ def aggregate(day: str, rows: Iterable[dict]) -> list[dict]:
         key = (r.get("agency") or "", r.get("complaint_type") or "", (r.get("borough") or "").upper())
         counts[key] += 1
         a, b = _ts(r.get("created_date")), _ts(r.get("closed_date"))
-        if a and b and timedelta(0) <= b - a <= timedelta(hours=24):
+        if a and b and (timedelta(0) <= b - a <= timedelta(hours=24) or _date_only_same_day(a, b)):
             fast[key] += 1
     return [{"day": day, "agency": k[0], "complaint_type": k[1], "borough": k[2], "requests": v,
              "closed_24h": fast[k]} for k, v in sorted(counts.items())]

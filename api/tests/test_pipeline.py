@@ -44,6 +44,19 @@ def test_day_checks_catch_duplicates_wrong_day_and_backwards_closes():
     assert failed == {"unique_key_present_and_unique", "created_date_in_day", "closed_not_before_created"}
 
 
+def test_date_only_close_on_the_same_day_is_not_backwards():
+    """The feed stamps some closures with the date only (midnight), mostly HPD."""
+    same_day = [row(str(i), "2026-11-30T21:16:11", "2026-11-30T00:00:00") for i in range(3)]
+    checks = {c.name: c for c in pipeline.check_day("2026-11-30", same_day, [])}
+    assert checks["closed_not_before_created"].ok
+    assert pipeline.aggregate("2026-11-30", same_day)[0]["closed_24h"] == 3
+
+    day_before = [row("1", "2026-11-30T21:16:11", "2026-11-29T00:00:00")]
+    checks = {c.name: c for c in pipeline.check_day("2026-11-30", day_before, [])}
+    assert not checks["closed_not_before_created"].ok
+    assert pipeline.aggregate("2026-11-30", day_before)[0]["closed_24h"] == 0
+
+
 def test_volume_check_needs_history_and_flags_spikes():
     rows = good_day("2026-10-08", n=30)
     names = lambda h: {c.name: c.ok for c in pipeline.check_day("2026-10-08", rows, h)}
